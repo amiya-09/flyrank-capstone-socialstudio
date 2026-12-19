@@ -2,11 +2,10 @@
  * The adapter boundary between our app and a social platform.
  *
  * The worker only ever talks to this interface. Each platform (Instagram, X)
- * gets its own implementation later, which knows that platform's URL, image
- * size and caption rules. Nothing outside an implementation should know
- * platform-specific details.
- *
- * Interface only: there are no implementations yet.
+ * has its own implementation (InstagramPublisher, XPublisher), which knows
+ * that platform's URL and caption rules. Nothing outside an implementation
+ * should know platform-specific details. createPublishers() in ./index.ts
+ * builds one of each.
  */
 
 export type PlatformName = 'instagram' | 'x';
