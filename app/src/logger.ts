@@ -24,6 +24,13 @@ export function createLogger(
         '*.refresh_token',
         '*.accessToken',
         '*.refreshToken',
+        // Encrypted columns: harmless without the key, but there is no reason to log them.
+        'accessTokenEncrypted',
+        'refreshTokenEncrypted',
+        '*.accessTokenEncrypted',
+        '*.refreshTokenEncrypted',
+        'TOKEN_ENCRYPTION_KEY',
+        '*.TOKEN_ENCRYPTION_KEY',
       ],
       censor: '[REDACTED]',
     },

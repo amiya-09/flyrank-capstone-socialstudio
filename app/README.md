@@ -94,12 +94,29 @@ Retrying, waiting and token refresh are the worker's job.
 | `users` | `id`, `email` (unique) |
 | `social_posts` | `user_id`, `platform` (instagram, x), `caption`, `status` (queued, publishing, published, failed; default queued), `revision` (default 1), `external_post_id` (null until the platform accepts; unique per platform) |
 | `idempotency_keys` | `user_id`, `key`, `request_hash`, `response_status`, `response_body`; **unique (`user_id`, `key`)** |
+| `social_accounts` | `user_id`, `platform`, `access_token_encrypted`, `refresh_token_encrypted`, `access_token_expires_at`; **unique (`user_id`, `platform`)** |
+
+## OAuth tokens at rest (src/crypto/tokenCipher.ts)
+
+Platform access and refresh tokens are never stored in plain text.
+
+- AES-256-GCM with the 32-byte `TOKEN_ENCRYPTION_KEY`. Every value gets a fresh
+  random 12-byte IV, so the same token never encrypts to the same text twice.
+  The 16-byte auth tag makes any edit to the stored value fail on decrypt.
+- Stored as one string: `v1:<iv>:<tag>:<ciphertext>` (base64 parts). `v1` is the
+  key version, for a future key rotation.
+- Each value is bound (as AAD) to `social_accounts:<user_id>:<platform>:<access|refresh>`,
+  so a ciphertext copied to another user's row, or to the other column, will not decrypt.
+- `socialAccountRepository` is the only code that encrypts or decrypts. `saveTokens`
+  returns a summary with no token fields; `getTokens` returns plain tokens in memory only.
+- Tokens, encrypted columns and the key are on the logger's redact list, and
+  decrypt and config errors never include them.
 
 ## Run locally
 
 ```bash
 docker compose up -d          # Postgres 16 on :5432, creates socialstudio and socialstudio_test
-cp .env.example .env
+cp .env.example .env          # then set TOKEN_ENCRYPTION_KEY to the output of: openssl rand -base64 32
 npm install                   # also runs `prisma generate`
 npm run db:deploy             # apply migrations to DATABASE_URL
 npm run dev                   # http://localhost:4000/health
@@ -114,6 +131,7 @@ npm run dev                   # http://localhost:4000/health
 | `DATABASE_URL` | (required) | `postgresql://...` |
 | `PLATFORM_BASE_URL` | `http://localhost:4010` | Our fake platform. Never a real social account |
 | `PUBLISH_TIMEOUT_MS` | `10000` | Per publish call, 100 to 120000 |
+| `TOKEN_ENCRYPTION_KEY` | (required) | 32 random bytes, base64 (`openssl rand -base64 32`). Locks OAuth tokens at rest. Never commit it |
 | `TEST_DATABASE_URL` | (tests only) | Database name must end in `_test`; tests empty its tables |
 
 ## Endpoints

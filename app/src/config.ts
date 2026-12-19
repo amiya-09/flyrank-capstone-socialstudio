@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidEncryptionKey } from './crypto/tokenCipher';
 
 /**
  * Every setting the app reads, validated once at startup.
@@ -18,6 +19,10 @@ const EnvSchema = z.object({
     .refine((v) => /^https?:\/\/[^/]+/.test(v), 'must be an http(s):// URL'),
   /** How long one publish call may take before we give up and call it retryable. */
   PUBLISH_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(10_000),
+  /** 32 random bytes, base64. Locks OAuth tokens at rest. No default: the app will not start without it. */
+  TOKEN_ENCRYPTION_KEY: z
+    .string()
+    .refine(isValidEncryptionKey, 'must be 32 bytes, base64-encoded (openssl rand -base64 32)'),
 });
 
 export type Config = z.infer<typeof EnvSchema>;

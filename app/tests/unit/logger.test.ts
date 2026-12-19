@@ -14,3 +14,23 @@ it('redacts token fields', () => {
   expect(out).not.toMatch(/AT-123|RT-456|AT-789/);
   expect(out).toContain('[REDACTED]');
 });
+
+it('redacts encrypted token columns and the encryption key', () => {
+  let out = '';
+  const sink = new Writable({
+    write(chunk, _enc, cb) {
+      out += chunk.toString();
+      cb();
+    },
+  });
+  const logger = createLogger('info', sink);
+  logger.info(
+    {
+      accessTokenEncrypted: 'v1:IV-A:TAG-A:CT-A',
+      account: { refreshTokenEncrypted: 'v1:IV-B:TAG-B:CT-B' },
+      TOKEN_ENCRYPTION_KEY: 'KEY-XYZ',
+    },
+    'x',
+  );
+  expect(out).not.toMatch(/CT-A|CT-B|KEY-XYZ/);
+});
