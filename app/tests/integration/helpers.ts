@@ -8,7 +8,7 @@ export function connectTestDb(): PrismaClient {
 
 export async function truncateAll(prisma: PrismaClient): Promise<void> {
   await prisma.$executeRawUnsafe(
-    'TRUNCATE TABLE idempotency_keys, social_posts, users RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE social_accounts, idempotency_keys, social_posts, users RESTART IDENTITY CASCADE',
   );
 }
 

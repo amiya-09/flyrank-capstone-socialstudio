@@ -32,6 +32,7 @@ model User {
 
   socialPosts     SocialPost[]
   idempotencyKeys IdempotencyKey[]
+  socialAccounts  SocialAccount[]
 
   @@map("users")
 }
@@ -74,4 +75,25 @@ model IdempotencyKey {
 
   @@unique([userId, key])
   @@map("idempotency_keys")
+}
+
+/// A user's connected platform account and its OAuth tokens.
+/// Tokens are stored ONLY encrypted (AES-256-GCM, random IV per value, see
+/// src/crypto/tokenCipher.ts), as "v1:<iv>:<tag>:<ciphertext>". The repository
+/// encrypts on write and decrypts on read; nothing else touches these columns.
+model SocialAccount {
+  id                    String   @id @default(uuid()) @db.Uuid
+  userId                String   @map("user_id") @db.Uuid
+  platform              Platform
+  accessTokenEncrypted  String   @map("access_token_encrypted")
+  refreshTokenEncrypted String   @map("refresh_token_encrypted")
+  accessTokenExpiresAt  DateTime @map("access_token_expires_at")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// One connected account per user per platform.
+  @@unique([userId, platform])
+  @@map("social_accounts")
 }

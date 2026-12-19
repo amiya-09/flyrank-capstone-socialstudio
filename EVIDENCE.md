@@ -38,9 +38,22 @@ checks against both and maps 201, replay, 429 + Retry-After, 401, 409, 5xx,
 
 ## 4. OAuth tokens encrypted at rest with random IV, never logged
 
-Status: not done
+Status: done
 
-Proof:
+Proof: `app/src/crypto/tokenCipher.ts` encrypts each token with AES-256-GCM,
+a fresh random 12-byte IV per value and a 16-byte auth tag, stored as
+`v1:<iv>:<tag>:<ciphertext>` and bound to its row and column as AAD.
+`app/src/repositories/socialAccountRepository.ts` is the only code that
+encrypts or decrypts the `social_accounts` token columns. The key
+(`TOKEN_ENCRYPTION_KEY`) is required and validated at startup.
+`app/tests/unit/tokenCipher.test.ts` (24 tests) checks round trip, a different
+IV on every one of 50 encryptions, rejection of tampered IV/tag/ciphertext,
+wrong key and wrong context, and that no error message contains a token or
+key. `app/tests/integration/socialAccountRepository.test.ts` (8 tests) reads
+the row with raw SQL and asserts no plain token is stored, and that another
+user cannot read or reuse the ciphertext. `app/tests/unit/logger.test.ts`
+asserts tokens, encrypted columns and the key are redacted from logs
+(`cd app && npm test`).
 
 ## 5. idempotent publishing: same post+platform twice, or retried after a timeout, yields exactly one post
 
