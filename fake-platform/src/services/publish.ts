@@ -5,7 +5,8 @@ import { canonicalJson, sha256Hex } from '../lib/hash';
 import { randomId } from '../lib/random';
 import { sleep } from '../lib/sleep';
 import { AppError } from '../errors';
-import { idempotencyScope, state, type Platform, type Post, type StoredResponse } from '../state';
+import { idempotencyScope, PLATFORMS, state, type FaultStage, type Platform, type Post, type StoredResponse } from '../state';
+import { faultError, type FaultService } from './faults';
 import type { TokenService } from './tokens';
 
 /**
@@ -14,11 +15,11 @@ import type { TokenService } from './tokens';
  *   authenticate -> validate -> checkIdempotency -> createPost -> respond
  *
  * The first four live here. respond() is in the route, because it writes the
- * HTTP response. They are separate functions so fault injection can be
- * slotted in between any two of them later.
+ * HTTP response. Queued faults (see faults.ts) can fire at three points:
+ * after authenticate, after validate, and after createPost.
  */
 
-export const PLATFORMS = ['instagram', 'x'] as const satisfies readonly Platform[];
+export { PLATFORMS };
 
 export const CAPTION_MAX_LENGTH: Record<Platform, number> = {
   x: 280,
@@ -39,6 +40,11 @@ export interface PublishRequest {
 
 export interface PublishResult extends StoredResponse {
   replayed: boolean;
+  /**
+   * Set by a "timeout" fault: the work is done, but the route must not send
+   * this response. It holds the connection for hangMs, then drops it.
+   */
+  hangMs?: number;
 }
 
 /** What checkIdempotency decided. */
@@ -67,11 +73,23 @@ export interface PublishServiceDeps {
   config: Config;
   clock: Clock;
   tokens: TokenService;
+  faults: FaultService;
 }
 
 export type PublishService = ReturnType<typeof createPublishService>;
 
-export function createPublishService({ config, clock, tokens }: PublishServiceDeps) {
+export function createPublishService({ config, clock, tokens, faults }: PublishServiceDeps) {
+  /**
+   * Fires the first queued fault for this stage, if any. 429 and 5xx are
+   * thrown; a timeout is returned so publish() can finish its work first.
+   */
+  function injectFault(stage: FaultStage, platform: Platform): { hangMs: number } | undefined {
+    const action = faults.take(stage, platform);
+    if (!action) return undefined;
+    if (action.type === 'timeout') return { hangMs: action.hangMs };
+    throw faultError(action);
+  }
+
   /** Step 1. "Authorization: Bearer <token>" -> accountId, or 401. */
   function authenticate(authorizationHeader: string | undefined): { accountId: string } {
     const match = /^Bearer\s+(\S+)\s*$/i.exec(authorizationHeader ?? '');
@@ -182,7 +200,13 @@ export function createPublishService({ config, clock, tokens }: PublishServiceDe
     body: unknown;
   }): Promise<PublishResult> {
     const { accountId } = authenticate(input.authorization);
+    // A timeout before the key is recorded: nothing is stored or created.
+    const early = injectFault('after_authenticate', input.platform);
+    if (early) return { status: 504, body: null, replayed: false, hangMs: early.hangMs };
     const request = validate(input.platform, input.idempotencyKey, input.body);
+    const beforeKey = injectFault('after_validate', input.platform);
+    if (beforeKey) return { status: 504, body: null, replayed: false, hangMs: beforeKey.hangMs };
+
     const decision = checkIdempotency(accountId, request);
     if (decision.kind === 'replay') return { ...decision.response, replayed: true };
 
@@ -198,6 +222,11 @@ export function createPublishService({ config, clock, tokens }: PublishServiceDe
       body: { id: post.id, status: post.status, created_at: post.createdAt },
     };
     decision.complete(response);
+
+    // The post exists and its response is stored for the key, so a retry
+    // with the same key replays it. The caller just never hears about it.
+    const late = injectFault('after_create', input.platform);
+    if (late) return { ...response, replayed: false, hangMs: late.hangMs };
     return { ...response, replayed: false };
   }
 

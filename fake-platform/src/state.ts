@@ -3,7 +3,8 @@
  * services read and write these maps, and tests call reset() between cases.
  */
 
-export type Platform = 'instagram' | 'x';
+export const PLATFORMS = ['instagram', 'x'] as const;
+export type Platform = (typeof PLATFORMS)[number];
 
 export interface AccessTokenRecord {
   accountId: string;
@@ -34,12 +35,32 @@ export type IdempotencyRecord =
   | { state: 'processing'; requestHash: string }
   | { state: 'completed'; requestHash: string; response: StoredResponse };
 
+export type FaultStage = 'after_authenticate' | 'after_validate' | 'after_create';
+
+export type FaultAction =
+  | { type: 'rate_limit'; retryAfterSeconds: number }
+  | { type: 'server_error'; status: 500 | 502 | 503 | 504 }
+  | { type: 'timeout'; hangMs: number };
+
+/** A queued fault. It fires `remaining` more times, then leaves the queue. */
+export type Fault = FaultAction & {
+  id: string;
+  stage: FaultStage;
+  /** Only fire for this platform; undefined = any platform. */
+  platform?: Platform;
+  remaining: number;
+};
+
 export const state = {
   accessTokens: new Map<string, AccessTokenRecord>(),
   refreshTokens: new Map<string, RefreshTokenRecord>(),
   posts: new Map<string, Post>(),
   /** Keyed by idempotencyScope(accountId, key). */
   idempotency: new Map<string, IdempotencyRecord>(),
+  /** Pending faults, in the order they were queued (FIFO). */
+  faults: [] as Fault[],
+  /** Responses held open by a "timeout" fault, so reset() can close them. */
+  hungRequests: new Set<{ cancel(): void }>(),
 };
 
 /** Keys are scoped per account, so two accounts can use the same key safely. */
@@ -53,4 +74,7 @@ export function reset(): void {
   state.refreshTokens.clear();
   state.posts.clear();
   state.idempotency.clear();
+  state.faults.length = 0;
+  for (const hung of state.hungRequests) hung.cancel();
+  state.hungRequests.clear();
 }

@@ -4,8 +4,8 @@ A fake social platform server (a **test double**) that behaves like a small
 Instagram / X API. The main app talks to it over HTTP so we can test
 publishing without ever touching a real social account.
 
-This is the **core** only: OAuth tokens and idempotent publishing.
-Fault injection, webhooks and the control API come later.
+It has OAuth tokens, idempotent publishing, and a control API that injects
+faults (429, 5xx, timeouts) on demand. Signed webhooks come later.
 
 ## Run
 
@@ -108,9 +108,78 @@ sha256 of the canonical JSON of `{platform, caption, media_base64}`.
 | 404 | `not_found` | Unknown platform |
 | 409 | `request_in_progress` | See above |
 | 422 | `idempotency_key_reuse` | See above |
+| 429 / 5xx | various | Only when a fault is queued (see below) |
 
 Auth and validation failures are **not** stored as idempotency results, so the
 client can fix the request and retry with the same key.
+
+## Fault injection (control API)
+
+Tests queue faults, then call the publish endpoint as usual. The publish flow
+checks the queue at three points between its steps:
+
+```
+authenticate -> [after_authenticate] -> validate -> [after_validate]
+  -> checkIdempotency -> createPost -> [after_create] -> respond
+```
+
+At each point, the **first** queued fault (FIFO) whose `stage` and `platform`
+match fires once. Faults only fire on authenticated requests, and a request
+that fails validation never reaches `after_validate`.
+
+> **Test only.** The control API has no auth. Never expose this server
+> outside a test environment.
+
+### Fault types
+
+| `type` | Extra field (default) | What the caller sees | Default `stage` |
+| --- | --- | --- | --- |
+| `rate_limit` | `retry_after_seconds` (1), 0-3600 | `429 rate_limited` + `Retry-After` header | `after_authenticate` |
+| `server_error` | `status` (503): 500, 502, 503, 504 | That status, codes `internal_error`, `bad_gateway`, `service_unavailable`, `gateway_timeout` | `after_validate` |
+| `timeout` | `hang_ms` (30000), 0-300000 | No response. The connection is held for `hang_ms`, then closed without a status line | `after_create` |
+
+Fields every fault takes: `stage` (optional, see above), `count` (how many
+times it fires, default 1, max 1000), `platform` (`instagram` or `x`; omit for
+any). Unknown fields are rejected.
+
+### What the stage means for idempotency
+
+| Stage | Post created? | Key stored? | Retry with the same `Idempotency-Key` |
+| --- | --- | --- | --- |
+| `after_authenticate` | no | no | Runs for real, `201` |
+| `after_validate` | no | no | Runs for real, `201` |
+| `after_create` | **yes** | **yes** (the `201`) | Replays the original post, `Idempotent-Replayed: true`, no duplicate |
+
+`after_create` is the case that matters most: the platform did the work but
+the caller never found out (timeout or late 5xx). A correct client retries
+with the same key and gets the same post id back.
+
+### Endpoints
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| `POST` | `/__control/faults` | One fault, or `{ "faults": [ ... ] }` (1-100) | `201 { "queued": [fault, ...] }`, `400 invalid_request` if invalid |
+| `GET` | `/__control/faults` | | `200 { "faults": [fault, ...] }` in firing order |
+| `DELETE` | `/__control/faults` | | `204`; clears faults only |
+| `POST` | `/__control/reset` | | `204`; clears tokens, posts, idempotency keys, faults, and closes held requests |
+
+Example: the next X publish gets a 429, the one after that times out after the
+post is created.
+
+```bash
+curl -X POST localhost:4010/__control/faults -H 'Content-Type: application/json' -d '{
+  "faults": [
+    { "type": "rate_limit", "retry_after_seconds": 2, "platform": "x" },
+    { "type": "timeout", "hang_ms": 5000, "platform": "x" }
+  ]
+}'
+```
+
+A fault as returned by the API:
+
+```json
+{ "id": "fault_…", "type": "timeout", "stage": "after_create", "remaining": 1, "platform": "x", "hang_ms": 5000 }
+```
 
 ## Layout
 
@@ -121,9 +190,9 @@ src/
   config.ts           Zod-validated env
   logger.ts           Pino (no bodies, tokens redacted)
   errors.ts           AppError + one error handler
-  state.ts            all in-memory state + reset()
-  routes/             HTTP only
-  services/           tokens.ts, publish.ts (the logic)
+  state.ts            all in-memory state (incl. fault queue) + reset()
+  routes/             HTTP only (oauth, posts, control)
+  services/           tokens.ts, publish.ts, faults.ts (the logic)
   lib/                hash, random, clock, sleep
 tests/                Jest + supertest
 ```
