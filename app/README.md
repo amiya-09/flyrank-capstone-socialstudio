@@ -12,10 +12,29 @@ routes/        HTTP only: parse the request, call a service, send the response
 services/      logic: decides what happens
 repositories/  data: the only code that talks to Prisma
 publishers/    the SocialPublisher interface (adapters for each platform come later)
+media/         platform image specs (sizes and format), the single source of truth
 ```
 
 Every repository method that touches user data takes `userId` as a required
 argument and filters on it. Another user's row looks the same as a missing row.
+
+## Image variants (src/services/imageVariants.ts)
+
+`createImageVariants(source)` turns one original image into one JPEG per
+platform, sized by `src/media/platformImageSpecs.ts`:
+
+| Platform | Size |
+| --- | --- |
+| Instagram | 1080x1080 |
+| X | 1600x900 |
+
+- "Cover" crop: scaled to fill the box, edges trimmed, centre kept. Never
+  stretched, no bars. Small originals are scaled up.
+- Applies the EXIF orientation (phone photos come out upright), fills
+  transparency with white, and strips metadata (EXIF, GPS).
+- Accepts JPEG, PNG and WebP up to 10 MB. Anything else throws an `AppError`:
+  `400 invalid_image` or `413 image_too_large`.
+- Pure function: nothing is saved yet. Storage comes with campaign creation.
 
 ## Data model (prisma/schema.prisma)
 
