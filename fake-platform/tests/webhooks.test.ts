@@ -254,6 +254,19 @@ describe('delivery after publish', () => {
     await app.webhooks.whenIdle();
   });
 
+  it('still sends the webhook when a timeout fault hides the 201 (the post exists)', async () => {
+    const app = build({ WEBHOOK_URL: receiver.url, WEBHOOK_SECRET: SECRET });
+    const fault = await request(app).post('/__control/faults').send({ type: 'timeout', hang_ms: 50 });
+    expect(fault.status).toBe(201);
+    await expect(publish(app)).rejects.toThrow(); // connection closed with no reply
+    await app.webhooks.whenIdle();
+
+    expect(state.posts.size).toBe(1);
+    const [postId] = [...state.posts.keys()];
+    expect(receiver.received).toHaveLength(1);
+    expect(JSON.parse(receiver.received[0]!.rawBody)).toEqual({ event: 'post.published', post_id: postId });
+  });
+
   it('sends nothing when WEBHOOK_URL is not set', async () => {
     const app = build({});
     expect((await publish(app)).status).toBe(201);
@@ -340,6 +353,16 @@ describe('control endpoints', () => {
 
     reset();
     expect(state.webhookDeliveries.size).toBe(0);
+  });
+
+  it('POST /__control/reset also clears webhook deliveries', async () => {
+    const app = build({ WEBHOOK_URL: receiver.url, WEBHOOK_SECRET: SECRET });
+    await publish(app);
+    await app.webhooks.whenIdle();
+    expect((await request(app).get('/__control/webhooks/deliveries')).body.deliveries).toHaveLength(1);
+
+    expect((await request(app).post('/__control/reset')).status).toBe(204);
+    expect((await request(app).get('/__control/webhooks/deliveries')).body.deliveries).toHaveLength(0);
   });
 });
 

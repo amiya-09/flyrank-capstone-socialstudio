@@ -7,6 +7,8 @@ export class AppError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Extra response headers, e.g. Retry-After on a 429. */
+    readonly headers: Record<string, string> = {},
   ) {
     super(message);
     this.name = 'AppError';
@@ -29,6 +31,7 @@ export const notFoundHandler: RequestHandler = (_req, res) => {
 export function createErrorHandler(logger: Logger): ErrorRequestHandler {
   return (err, _req, res, _next) => {
     if (err instanceof AppError) {
+      res.set(err.headers);
       res.status(err.status).json(errorBody(err.code, err.message));
       return;
     }

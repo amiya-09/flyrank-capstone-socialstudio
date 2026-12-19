@@ -4,9 +4,11 @@ import type { Config } from './config';
 import { systemClock, type Clock } from './lib/clock';
 import { createErrorHandler, notFoundHandler } from './errors';
 import { createLogger, requestLogger } from './logger';
+import { controlRouter } from './routes/control';
 import { oauthRouter } from './routes/oauth';
 import { postsRouter } from './routes/posts';
 import { webhooksControlRouter } from './routes/webhooks-control';
+import { createFaultService } from './services/faults';
 import { createPublishService } from './services/publish';
 import { createTokenService } from './services/tokens';
 import { createWebhookService, type WebhookService } from './services/webhooks';
@@ -27,7 +29,14 @@ export type App = Express & { webhooks: WebhookService };
 export function createApp({ config, clock = systemClock, logger = createLogger() }: AppDeps): App {
   const tokens = createTokenService({ config, clock });
   const webhooks = createWebhookService({ config, clock, logger });
-  const publish = createPublishService({ config, clock, tokens, onPostCreated: webhooks.postAccepted });
+  const faults = createFaultService();
+  const publish = createPublishService({
+    config,
+    clock,
+    tokens,
+    faults,
+    onPostCreated: webhooks.postAccepted,
+  });
 
   const app = express();
   app.disable('x-powered-by');
@@ -39,6 +48,7 @@ export function createApp({ config, clock = systemClock, logger = createLogger()
   app.use(oauthRouter(tokens));
   app.use(postsRouter(publish));
   app.use(webhooksControlRouter(webhooks));
+  app.use(controlRouter(faults));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));
