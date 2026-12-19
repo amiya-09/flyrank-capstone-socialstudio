@@ -1,0 +1,77 @@
+// Data model for the main service. PostgreSQL is the source of truth:
+// the queue (added later) only wakes workers, it never holds state.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Platform {
+  instagram
+  x
+}
+
+/// queued -> publishing -> published | failed.
+/// "published" is set only after a signature-verified delivery webhook.
+enum PostStatus {
+  queued
+  publishing
+  published
+  failed
+}
+
+model User {
+  id        String   @id @default(uuid()) @db.Uuid
+  email     String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+
+  socialPosts     SocialPost[]
+  idempotencyKeys IdempotencyKey[]
+
+  @@map("users")
+}
+
+model SocialPost {
+  id       String     @id @default(uuid()) @db.Uuid
+  userId   String     @map("user_id") @db.Uuid
+  platform Platform
+  caption  String
+  status   PostStatus @default(queued)
+  /// Bumped when the post content changes. The worker -> platform
+  /// idempotency key is "{id}:{revision}", the same on every retry.
+  revision Int        @default(1)
+  /// The platform's post id. Null until the platform accepts the publish.
+  externalPostId String?  @map("external_post_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([platform, externalPostId])
+  @@index([userId, status])
+  @@map("social_posts")
+}
+
+/// Client -> our API idempotency. One row per (user, Idempotency-Key).
+/// Same key + different request hash must be rejected by the service.
+model IdempotencyKey {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  key            String
+  /// sha256 of the canonical request, to detect key reuse with a new body.
+  requestHash    String   @map("request_hash")
+  /// Null while the first request is still running.
+  responseStatus Int?     @map("response_status")
+  responseBody   Json?    @map("response_body")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@map("idempotency_keys")
+}

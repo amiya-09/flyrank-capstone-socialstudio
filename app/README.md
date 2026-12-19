@@ -1,0 +1,66 @@
+# app (main service)
+
+The main service of the Multi-Platform Social Campaign Publisher. This is the
+scaffold: config, logging, error handling, the database schema, the data layer
+and the `SocialPublisher` interface. Campaign endpoints, the worker and the
+platform adapters come in later phases.
+
+## Layers
+
+```
+routes/        HTTP only: parse the request, call a service, send the response
+services/      logic: decides what happens
+repositories/  data: the only code that talks to Prisma
+publishers/    the SocialPublisher interface (adapters for each platform come later)
+```
+
+Every repository method that touches user data takes `userId` as a required
+argument and filters on it. Another user's row looks the same as a missing row.
+
+## Data model (prisma/schema.prisma)
+
+| Table | Key columns |
+| --- | --- |
+| `users` | `id`, `email` (unique) |
+| `social_posts` | `user_id`, `platform` (instagram, x), `caption`, `status` (queued, publishing, published, failed; default queued), `revision` (default 1), `external_post_id` (null until the platform accepts; unique per platform) |
+| `idempotency_keys` | `user_id`, `key`, `request_hash`, `response_status`, `response_body`; **unique (`user_id`, `key`)** |
+
+## Run locally
+
+```bash
+docker compose up -d          # Postgres 16 on :5432, creates socialstudio and socialstudio_test
+cp .env.example .env
+npm install                   # also runs `prisma generate`
+npm run db:deploy             # apply migrations to DATABASE_URL
+npm run dev                   # http://localhost:4000/health
+```
+
+## Environment variables
+
+| Name | Default | Notes |
+| --- | --- | --- |
+| `PORT` | `4000` | |
+| `LOG_LEVEL` | `info` | Pino level |
+| `DATABASE_URL` | (required) | `postgresql://...` |
+| `TEST_DATABASE_URL` | (tests only) | Database name must end in `_test`; tests empty its tables |
+
+## Endpoints
+
+| Method | Path | Response |
+| --- | --- | --- |
+| GET | `/health` | `200 {"status":"ok","database":"up"}`, or `503 {"status":"degraded","database":"down"}` |
+
+Errors always use `{ "error": { "code": "...", "message": "..." } }`.
+
+## Tests
+
+```bash
+npm run test:unit         # no database needed
+npm run test:integration  # needs TEST_DATABASE_URL; applies migrations first
+npm test                  # both
+```
+
+## Scripts
+
+`dev`, `build`, `start`, `typecheck`, `test`, `db:generate`, `db:migrate`
+(create a new migration in development), `db:deploy` (apply migrations).
