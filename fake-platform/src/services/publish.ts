@@ -67,11 +67,13 @@ export interface PublishServiceDeps {
   config: Config;
   clock: Clock;
   tokens: TokenService;
+  /** Called once for each NEW post (never on a replay), e.g. to send its webhook. */
+  onPostCreated?: (postId: string) => void;
 }
 
 export type PublishService = ReturnType<typeof createPublishService>;
 
-export function createPublishService({ config, clock, tokens }: PublishServiceDeps) {
+export function createPublishService({ config, clock, tokens, onPostCreated }: PublishServiceDeps) {
   /** Step 1. "Authorization: Bearer <token>" -> accountId, or 401. */
   function authenticate(authorizationHeader: string | undefined): { accountId: string } {
     const match = /^Bearer\s+(\S+)\s*$/i.exec(authorizationHeader ?? '');
@@ -198,6 +200,7 @@ export function createPublishService({ config, clock, tokens }: PublishServiceDe
       body: { id: post.id, status: post.status, created_at: post.createdAt },
     };
     decision.complete(response);
+    onPostCreated?.(post.id);
     return { ...response, replayed: false };
   }
 

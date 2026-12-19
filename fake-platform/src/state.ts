@@ -34,12 +34,33 @@ export type IdempotencyRecord =
   | { state: 'processing'; requestHash: string }
   | { state: 'completed'; requestHash: string; response: StoredResponse };
 
+export type WebhookEvent = 'post.published';
+
+export interface WebhookAttempt {
+  /** ISO time the attempt started. */
+  at: string;
+  /** Receiver's HTTP status, if it answered. */
+  statusCode?: number;
+  /** Network error or timeout, if it did not. */
+  error?: string;
+}
+
+export interface WebhookDelivery {
+  /** Sent as X-Webhook-Id. The same on every retry, so the receiver can drop duplicates. */
+  id: string;
+  postId: string;
+  event: WebhookEvent;
+  status: 'pending' | 'delivered' | 'failed';
+  attempts: WebhookAttempt[];
+}
+
 export const state = {
   accessTokens: new Map<string, AccessTokenRecord>(),
   refreshTokens: new Map<string, RefreshTokenRecord>(),
   posts: new Map<string, Post>(),
   /** Keyed by idempotencyScope(accountId, key). */
   idempotency: new Map<string, IdempotencyRecord>(),
+  webhookDeliveries: new Map<string, WebhookDelivery>(),
 };
 
 /** Keys are scoped per account, so two accounts can use the same key safely. */
@@ -53,4 +74,5 @@ export function reset(): void {
   state.refreshTokens.clear();
   state.posts.clear();
   state.idempotency.clear();
+  state.webhookDeliveries.clear();
 }
