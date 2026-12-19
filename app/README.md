@@ -36,6 +36,27 @@ platform, sized by `src/media/platformImageSpecs.ts`:
   `400 invalid_image` or `413 image_too_large`.
 - Pure function: nothing is saved yet. Storage comes with campaign creation.
 
+## Captions (src/services/captionComposer.ts)
+
+`composeCaption(fragments, platform)` builds one caption per platform from
+shared fragments (`hook`, `link`, `hashtags`) and optional per-platform
+fragments (`body`, `hashtags`), in the order hook, body, link, hashtags.
+Rules come from `src/media/platformCaptionSpecs.ts`:
+
+| Platform | Max length | Hashtags | Link |
+| --- | --- | --- | --- |
+| Instagram | 2200 | 5 | "Link in bio." |
+| X | 280 | 2 | the URL |
+
+- Length is counted in code points, the same as the fake platform (an emoji
+  is one character).
+- Too long: only the body is trimmed, on a word boundary, ending in "…". If
+  hook + link + hashtags alone don't fit: `422 caption_too_long`.
+- Hashtags are cleaned (no `#`, spaces or punctuation, case-insensitive
+  dedupe), platform tags first, then capped per platform.
+- Empty hook or non-http(s) link: `400 invalid_caption_input`.
+- Pure function: nothing is saved yet. Storage comes with campaign creation.
+
 ## Data model (prisma/schema.prisma)
 
 | Table | Key columns |
