@@ -27,7 +27,7 @@ export function controlRouter(faults: FaultService): Router {
     res.status(204).end();
   });
 
-  /** Wipe all state: tokens, posts, idempotency keys, faults, held requests. */
+  /** Wipe all state: tokens, posts, idempotency keys, faults, held requests, webhook deliveries. */
   router.post('/__control/reset', (_req, res) => {
     reset();
     res.status(204).end();

@@ -74,11 +74,13 @@ export interface PublishServiceDeps {
   clock: Clock;
   tokens: TokenService;
   faults: FaultService;
+  /** Called once for each NEW post (never on a replay), e.g. to send its webhook. */
+  onPostCreated?: (postId: string) => void;
 }
 
 export type PublishService = ReturnType<typeof createPublishService>;
 
-export function createPublishService({ config, clock, tokens, faults }: PublishServiceDeps) {
+export function createPublishService({ config, clock, tokens, faults, onPostCreated }: PublishServiceDeps) {
   /**
    * Fires the first queued fault for this stage, if any. 429 and 5xx are
    * thrown; a timeout is returned so publish() can finish its work first.
@@ -222,6 +224,9 @@ export function createPublishService({ config, clock, tokens, faults }: PublishS
       body: { id: post.id, status: post.status, created_at: post.createdAt },
     };
     decision.complete(response);
+    // The post really exists now, so its webhook goes out even if a timeout
+    // fault below hides the 201 from the caller.
+    onPostCreated?.(post.id);
 
     // The post exists and its response is stored for the key, so a retry
     // with the same key replays it. The caller just never hears about it.

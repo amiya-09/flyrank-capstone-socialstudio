@@ -4,8 +4,8 @@ A fake social platform server (a **test double**) that behaves like a small
 Instagram / X API. The main app talks to it over HTTP so we can test
 publishing without ever touching a real social account.
 
-It has OAuth tokens, idempotent publishing, and a control API that injects
-faults (429, 5xx, timeouts) on demand. Signed webhooks come later.
+It has OAuth tokens, idempotent publishing, signed delivery webhooks, and a
+control API that injects faults (429, 5xx, timeouts) on demand.
 
 ## Run
 
@@ -36,6 +36,11 @@ The container runs as the non-root `node` user and shuts down gracefully on
 | `CLIENT_SECRET` | (required) | OAuth client secret our app must send |
 | `TOKEN_TTL_SECONDS` | `3600` | Access token lifetime |
 | `PROCESSING_DELAY_MS` | `0` | Artificial delay inside publish, to test concurrent requests |
+| `WEBHOOK_URL` | (unset = off) | Where delivery webhooks are POSTed |
+| `WEBHOOK_SECRET` | (required if `WEBHOOK_URL` set, min 16 chars) | HMAC key shared with the app |
+| `WEBHOOK_MAX_ATTEMPTS` | `5` | Attempts per webhook, first try included |
+| `WEBHOOK_RETRY_BASE_MS` | `500` | Backoff base: wait before retry n is base × 2^(n-1) |
+| `WEBHOOK_TIMEOUT_MS` | `5000` | Timeout for one attempt |
 
 All values are validated with Zod at startup. A bad value stops the server.
 All state lives in memory (`src/state.ts`) and is lost on restart.
@@ -161,7 +166,7 @@ with the same key and gets the same post id back.
 | `POST` | `/__control/faults` | One fault, or `{ "faults": [ ... ] }` (1-100) | `201 { "queued": [fault, ...] }`, `400 invalid_request` if invalid |
 | `GET` | `/__control/faults` | | `200 { "faults": [fault, ...] }` in firing order |
 | `DELETE` | `/__control/faults` | | `204`; clears faults only |
-| `POST` | `/__control/reset` | | `204`; clears tokens, posts, idempotency keys, faults, and closes held requests |
+| `POST` | `/__control/reset` | | `204`; clears tokens, posts, idempotency keys, faults, webhook deliveries, and closes held requests |
 
 Example: the next X publish gets a 429, the one after that times out after the
 post is created.
@@ -181,6 +186,60 @@ A fault as returned by the API:
 { "id": "fault_…", "type": "timeout", "stage": "after_create", "remaining": 1, "platform": "x", "hang_ms": 5000 }
 ```
 
+## Delivery webhooks
+
+After a **new** post is accepted (not on an idempotent replay), the server
+POSTs to `WEBHOOK_URL` in the background. The `201` does not wait for it.
+
+Body: only the event and the platform's post id. The receiver looks up the rest.
+
+```json
+{"event":"post.published","post_id":"post_…"}
+```
+
+| Header | Value |
+| --- | --- |
+| `X-Webhook-Id` | `whd_…`, the same on every retry of one delivery (use it to drop duplicates) |
+| `X-Webhook-Timestamp` | Unix seconds when this attempt was signed |
+| `X-Webhook-Signature` | `v1=` + hex HMAC-SHA256(`WEBHOOK_SECRET`, `"<timestamp>.<raw body>"`) |
+
+**How the receiver (our app) should verify** (reference: `verifyWebhook` in `src/lib/signature.ts`):
+
+1. Read the **raw** body bytes (before JSON parsing).
+2. Reject if a header is missing, or the timestamp is more than 300 s from now (replay protection).
+3. Compute the expected signature and compare with a constant-time compare.
+4. Any failure: `400`. Only then trust `post_id`.
+
+**Retries.** Network error, timeout, `5xx`, `408` or `429`: wait
+`WEBHOOK_RETRY_BASE_MS × 2^(attempt-1)` and try again, up to `WEBHOOK_MAX_ATTEMPTS`.
+Any other non-2xx (for example `400` for a bad signature) stops at once. Each
+retry is signed again with a fresh timestamp, so a late retry is not mistaken
+for a replay. There is no jitter, so tests stay deterministic.
+
+The secret and the signature are never logged; logs carry the delivery id,
+post id, attempt number and status only.
+
+## Control API: webhooks (test only)
+
+No auth: this server is a test double and must never be exposed beyond a test
+environment. All three return `409 webhooks_disabled` if `WEBHOOK_URL` is not set.
+
+| Endpoint | Body | Result |
+| --- | --- | --- |
+| `POST /__control/webhooks/trigger` | `{ "post_id": "post_…" }` | `202` + delivery record. Sends a real signed webhook (with retries). `404` if the post doesn't exist |
+| `POST /__control/webhooks/forge` | `{ "post_id": "…", "mode": "…" }` | `200 { mode, body, headers, receiver: { statusCode } }`. Sends **one** broken webhook, no retry, no delivery record. The post need not exist |
+| `GET /__control/webhooks/deliveries` | | `{ deliveries: [{ id, postId, event, status, attempts: [{ at, statusCode?, error? }] }] }` |
+
+Forge modes, each of which a correct receiver must reject with `400`:
+
+| `mode` | What is wrong |
+| --- | --- |
+| `bad_signature` | Signature is `v1=000…0` |
+| `wrong_secret` | Signed with a random secret |
+| `stale_timestamp` | Correctly signed, but the timestamp is 1 hour old |
+| `missing_signature` | No `X-Webhook-Signature` header |
+| `tampered_body` | Signed for the real body, then `post_id` was changed |
+
 ## Layout
 
 ```
@@ -190,9 +249,9 @@ src/
   config.ts           Zod-validated env
   logger.ts           Pino (no bodies, tokens redacted)
   errors.ts           AppError + one error handler
-  state.ts            all in-memory state (incl. fault queue) + reset()
-  routes/             HTTP only (oauth, posts, control)
-  services/           tokens.ts, publish.ts, faults.ts (the logic)
-  lib/                hash, random, clock, sleep
+  state.ts            all in-memory state (incl. fault queue, webhook deliveries) + reset()
+  routes/             HTTP only (oauth, posts, control, webhooks-control)
+  services/           tokens.ts, publish.ts, faults.ts, webhooks.ts (the logic)
+  lib/                hash, random, clock, sleep, signature (HMAC sign/verify)
 tests/                Jest + supertest
 ```

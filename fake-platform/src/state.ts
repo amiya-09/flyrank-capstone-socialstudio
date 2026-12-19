@@ -35,6 +35,25 @@ export type IdempotencyRecord =
   | { state: 'processing'; requestHash: string }
   | { state: 'completed'; requestHash: string; response: StoredResponse };
 
+export type WebhookEvent = 'post.published';
+
+export interface WebhookAttempt {
+  /** ISO time the attempt started. */
+  at: string;
+  /** Receiver's HTTP status, if it answered. */
+  statusCode?: number;
+  /** Network error or timeout, if it did not. */
+  error?: string;
+}
+
+export interface WebhookDelivery {
+  /** Sent as X-Webhook-Id. The same on every retry, so the receiver can drop duplicates. */
+  id: string;
+  postId: string;
+  event: WebhookEvent;
+  status: 'pending' | 'delivered' | 'failed';
+  attempts: WebhookAttempt[];
+}
 export type FaultStage = 'after_authenticate' | 'after_validate' | 'after_create';
 
 export type FaultAction =
@@ -57,6 +76,7 @@ export const state = {
   posts: new Map<string, Post>(),
   /** Keyed by idempotencyScope(accountId, key). */
   idempotency: new Map<string, IdempotencyRecord>(),
+  webhookDeliveries: new Map<string, WebhookDelivery>(),
   /** Pending faults, in the order they were queued (FIFO). */
   faults: [] as Fault[],
   /** Responses held open by a "timeout" fault, so reset() can close them. */
@@ -74,6 +94,7 @@ export function reset(): void {
   state.refreshTokens.clear();
   state.posts.clear();
   state.idempotency.clear();
+  state.webhookDeliveries.clear();
   state.faults.length = 0;
   for (const hung of state.hungRequests) hung.cancel();
   state.hungRequests.clear();
