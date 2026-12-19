@@ -16,9 +16,14 @@ Proof:
 
 ## 3. one SocialPublisher interface with at least two implementations
 
-Status: not done
+Status: done
 
-Proof:
+Proof: `app/src/publishers/SocialPublisher.ts` defines the interface;
+`InstagramPublisher` and `XPublisher` implement it through the shared
+`HttpSocialPublisher`. `app/tests/unit/publishers.test.ts` runs the same
+checks against both and maps 201, replay, 429 + Retry-After, 401, 409, 5xx,
+4xx, timeouts and network errors to the interface's results
+(`cd app && npm run test:unit`).
 
 ## 4. OAuth tokens encrypted at rest with random IV, never logged
 

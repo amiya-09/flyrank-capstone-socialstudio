@@ -11,6 +11,13 @@ const EnvSchema = z.object({
     .string()
     .min(1)
     .refine((v) => /^postgres(ql)?:\/\//.test(v), 'must be a postgresql:// URL'),
+  /** Base URL of the social platform API (our fake platform, never a real one). */
+  PLATFORM_BASE_URL: z
+    .string()
+    .default('http://localhost:4010')
+    .refine((v) => /^https?:\/\/[^/]+/.test(v), 'must be an http(s):// URL'),
+  /** How long one publish call may take before we give up and call it retryable. */
+  PUBLISH_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(10_000),
 });
 
 export type Config = z.infer<typeof EnvSchema>;

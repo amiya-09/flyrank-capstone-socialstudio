@@ -57,6 +57,36 @@ Rules come from `src/media/platformCaptionSpecs.ts`:
 - Empty hook or non-http(s) link: `400 invalid_caption_input`.
 - Pure function: nothing is saved yet. Storage comes with campaign creation.
 
+## Publishers (src/publishers/)
+
+`SocialPublisher` is the one interface the worker talks to. It has two
+implementations, `InstagramPublisher` and `XPublisher`, both thin subclasses
+of `HttpSocialPublisher`, which holds the shared logic. `createPublishers()`
+builds one of each.
+
+`publish()` sends exactly one `POST {PLATFORM_BASE_URL}/v1/{platform}/posts`
+with `Authorization: Bearer <token>` and `Idempotency-Key: {social_posts.id}:{revision}`,
+then returns a result value (it never throws for an expected problem).
+Retrying, waiting and token refresh are the worker's job.
+
+| Platform answer | Result |
+| --- | --- |
+| 201 (`Idempotent-Replayed: true` -> `replayed: true`) | `accepted` with the platform post id. Not "published" yet: that needs the webhook |
+| 429 | `rate_limited`, seconds from `Retry-After` (number or HTTP date; missing or unreadable -> 60) |
+| 401 `token_expired` | `auth_expired` (refresh, then retry with the same key) |
+| 401 other | `permanent_error` |
+| 408, 409 `request_in_progress`, 5xx, our timeout, network error | `retryable_error` (retry with the same key) |
+| 201 without a post id | `retryable_error` `invalid_response` (a same-key retry replays the original) |
+| 400, 404, 422 `idempotency_key_reuse`, other 4xx | `permanent_error` |
+
+- A caption over the platform limit (from `platformCaptionSpecs.ts`, counted
+  in code points) is rejected as `permanent_error caption_too_long` without
+  any HTTP call.
+- The timeout (`PUBLISH_TIMEOUT_MS`) covers the whole call, including a body
+  that starts but never finishes.
+- Logs contain post id, platform, outcome and code only: never the token,
+  caption or image.
+
 ## Data model (prisma/schema.prisma)
 
 | Table | Key columns |
@@ -82,6 +112,8 @@ npm run dev                   # http://localhost:4000/health
 | `PORT` | `4000` | |
 | `LOG_LEVEL` | `info` | Pino level |
 | `DATABASE_URL` | (required) | `postgresql://...` |
+| `PLATFORM_BASE_URL` | `http://localhost:4010` | Our fake platform. Never a real social account |
+| `PUBLISH_TIMEOUT_MS` | `10000` | Per publish call, 100 to 120000 |
 | `TEST_DATABASE_URL` | (tests only) | Database name must end in `_test`; tests empty its tables |
 
 ## Endpoints

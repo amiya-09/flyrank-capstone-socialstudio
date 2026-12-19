@@ -8,6 +8,8 @@ describe('loadConfig', () => {
       PORT: 4000,
       LOG_LEVEL: 'info',
       DATABASE_URL: URL,
+      PLATFORM_BASE_URL: 'http://localhost:4010',
+      PUBLISH_TIMEOUT_MS: 10000,
     });
   });
 
@@ -18,6 +20,11 @@ describe('loadConfig', () => {
   it('rejects a non-postgres URL and a bad PORT', () => {
     expect(() => loadConfig({ DATABASE_URL: 'mysql://x' })).toThrow(/DATABASE_URL/);
     expect(() => loadConfig({ DATABASE_URL: URL, PORT: 'abc' })).toThrow(/PORT/);
+  });
+
+  it('rejects a bad PLATFORM_BASE_URL and PUBLISH_TIMEOUT_MS', () => {
+    expect(() => loadConfig({ DATABASE_URL: URL, PLATFORM_BASE_URL: 'ftp://x' })).toThrow(/PLATFORM_BASE_URL/);
+    expect(() => loadConfig({ DATABASE_URL: URL, PUBLISH_TIMEOUT_MS: '5' })).toThrow(/PUBLISH_TIMEOUT_MS/);
   });
 
   it('never puts values in the error message', () => {
