@@ -13,5 +13,13 @@ module.exports = {
       roots: ['<rootDir>/tests/integration'],
       globalSetup: '<rootDir>/tests/integration/globalSetup.ts',
     },
+    // Needs TEST_DATABASE_URL and `npm install` in /fake-platform: it starts
+    // the real fake platform as its own process. Run with npm run test:e2e.
+    {
+      ...base,
+      displayName: 'e2e',
+      roots: ['<rootDir>/tests/e2e'],
+      globalSetup: '<rootDir>/tests/integration/globalSetup.ts',
+    },
   ],
 };

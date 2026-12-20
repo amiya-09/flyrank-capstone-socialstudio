@@ -2,8 +2,9 @@
 
 The main service of the Multi-Platform Social Campaign Publisher. It has
 config, logging, error handling, the database schema and data layer, image
-variants, captions, the platform publishers, encrypted OAuth tokens, and the
-campaign API. The publish worker and the delivery webhook come in later phases.
+variants, captions, the platform publishers, encrypted OAuth tokens, the
+campaign API and the publish worker. The delivery webhook (which marks posts
+`published`) comes in a later phase.
 
 ## Layers
 
@@ -132,6 +133,49 @@ none of it, so a crash cannot leave a half-made campaign or a stuck key.
 user's campaign, a missing one and a malformed id all return `404 not_found`.
 Image bytes are never returned.
 
+## Publish worker (src/services/publishWorker.ts, src/worker.ts)
+
+A separate process (`npm run worker`) that publishes due posts. The database
+is the source of truth; the worker polls it (`WORKER_POLL_INTERVAL_MS`), and
+any number of workers can run at once.
+
+```
+queued --claim--> publishing --accepted--> publishing + external_post_id   (published only after the verified webhook)
+                      |--429---------------> queued, next_attempt_at = now + Retry-After (attempt not counted)
+                      |--timeout/5xx/409---> queued, next_attempt_at = now + backoff
+                      |--token expired-----> refresh + save rotated tokens, queued now
+                      |--permanent error / too many attempts --> failed (last_error says why)
+                      '--worker dies-------> lease expires --> claimed again, same key
+```
+
+- **Claim** (`publishJobRepository.claimDue`): one atomic
+  `UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)` takes up to
+  `WORKER_BATCH_SIZE` posts that are `queued` and due, or stuck in
+  `publishing` with an expired lease and no `external_post_id`. It sets
+  `publishing`, `attempts + 1` and `lease_expires_at`. Two workers never get
+  the same post.
+- **Same key every time**: `Idempotency-Key: {social_posts.id}:{revision}`.
+  A retry after a timeout or a crash gets the platform's original post back.
+- **Fencing**: every write after the claim checks `attempts` still equals the
+  attempt it claimed, so a slow or "dead" worker that wakes up late cannot
+  overwrite the worker that took over. A worker also won't start a post whose
+  lease has already run out.
+- **429**: the post waits exactly `Retry-After`, the attempt is refunded, and
+  the whole platform is paused in this worker: the rest of that platform's
+  batch is rescheduled without being sent, and its posts are not claimed until
+  the pause ends. Other platforms carry on.
+- **Backoff**: `RETRY_BASE_DELAY_MS * 2^(attempt-1)`, capped at
+  `RETRY_MAX_DELAY_MS`, with equal jitter (50-100% of that). After
+  `WORKER_MAX_ATTEMPTS` the post is `failed`.
+- **Tokens**: each post uses its own user's account. Expiring within 60 s, or
+  a `token_expired` answer: refresh at `/oauth/token` (`PlatformTokenClient`),
+  save the rotated pair encrypted, retry with the same key. A rejected refresh
+  token fails the post with `reauth_required` (after re-reading in case
+  another worker just rotated it).
+- **Shutdown**: on SIGTERM the worker finishes the batch in progress, then
+  exits. Anything cut off is picked up after its lease.
+- Logs: post id, platform, attempt, outcome. Never tokens, captions or images.
+
 ## Data model (prisma/schema.prisma)
 
 | Table | Key columns |
@@ -166,6 +210,7 @@ cp .env.example .env          # then set TOKEN_ENCRYPTION_KEY to the output of: 
 npm install                   # also runs `prisma generate`
 npm run db:deploy             # apply migrations to DATABASE_URL
 npm run dev                   # http://localhost:4000/health
+npm run worker                # the publish worker (needs PLATFORM_CLIENT_ID/SECRET)
 ```
 
 ## Environment variables
@@ -178,6 +223,12 @@ npm run dev                   # http://localhost:4000/health
 | `PLATFORM_BASE_URL` | `http://localhost:4010` | Our fake platform. Never a real social account |
 | `PUBLISH_TIMEOUT_MS` | `10000` | Per publish call, 100 to 120000 |
 | `TOKEN_ENCRYPTION_KEY` | (required) | 32 random bytes, base64 (`openssl rand -base64 32`). Locks OAuth tokens at rest. Never commit it |
+| `PLATFORM_CLIENT_ID`, `PLATFORM_CLIENT_SECRET` | (worker: required) | OAuth client credentials for token refresh. Same values as the fake platform's `CLIENT_ID`/`CLIENT_SECRET` |
+| `WORKER_POLL_INTERVAL_MS` | `1000` | Worker only |
+| `WORKER_BATCH_SIZE` | `10` | Worker only |
+| `WORKER_LEASE_MS` | `120000` | Worker only. Must be longer than `PUBLISH_TIMEOUT_MS` |
+| `WORKER_MAX_ATTEMPTS` | `8` | Worker only. 429s don't count |
+| `RETRY_BASE_DELAY_MS`, `RETRY_MAX_DELAY_MS` | `2000`, `300000` | Worker backoff |
 | `TEST_DATABASE_URL` | (tests only) | Database name must end in `_test`; tests empty its tables |
 
 ## Endpoints
@@ -196,9 +247,11 @@ Errors always use `{ "error": { "code": "...", "message": "..." } }`.
 npm run test:unit         # no database needed
 npm run test:integration  # needs TEST_DATABASE_URL; applies migrations first
 npm test                  # both
+npm run test:e2e          # also needs `npm install` in /fake-platform: starts the real fake
+                          # platform as its own process and injects faults through its control API
 ```
 
 ## Scripts
 
-`dev`, `build`, `start`, `typecheck`, `test`, `db:generate`, `db:migrate`
+`dev`, `build`, `start`, `worker`, `start:worker`, `typecheck`, `test:e2e`, `test`, `db:generate`, `db:migrate`
 (create a new migration in development), `db:deploy` (apply migrations).

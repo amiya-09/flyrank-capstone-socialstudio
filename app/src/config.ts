@@ -38,3 +38,39 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   return result.data;
 }
+
+/**
+ * Extra settings only the worker process needs. Kept separate so the API
+ * server does not need platform client credentials to start.
+ */
+const WorkerEnvSchema = z
+  .object({
+    /** OAuth client credentials for POST /oauth/token (token refresh). */
+    PLATFORM_CLIENT_ID: z.string().min(1),
+    PLATFORM_CLIENT_SECRET: z.string().min(1),
+    WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(50).max(60_000).default(1_000),
+    WORKER_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(10),
+    /** How long a claimed post belongs to a worker before another may take it over. */
+    WORKER_LEASE_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(120_000),
+    WORKER_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(50).default(8),
+    RETRY_BASE_DELAY_MS: z.coerce.number().int().min(0).max(600_000).default(2_000),
+    RETRY_MAX_DELAY_MS: z.coerce.number().int().min(0).max(86_400_000).default(300_000),
+  });
+
+export type WorkerConfig = Config & z.infer<typeof WorkerEnvSchema>;
+
+export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
+  const base = loadConfig(env);
+  const result = WorkerEnvSchema.safeParse(env);
+  if (!result.success) {
+    const problems = result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
+    throw new Error(`Invalid environment configuration: ${problems}`);
+  }
+  const config = { ...base, ...result.data };
+  // A lease shorter than one publish call would let a second worker take over
+  // a post that is still being published (still safe thanks to the key, but wasteful).
+  if (config.WORKER_LEASE_MS <= config.PUBLISH_TIMEOUT_MS) {
+    throw new Error('Invalid environment configuration: WORKER_LEASE_MS: must be longer than PUBLISH_TIMEOUT_MS');
+  }
+  return config;
+}
