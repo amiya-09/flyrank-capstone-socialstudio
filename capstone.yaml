@@ -1,6 +1,17 @@
-run: TODO
-seed: TODO
-test: TODO
-base_url: TODO
+# How to run, seed and test this project. Full steps: README.md ("Run and seed steps").
+# Needs Postgres (cd app && docker compose up -d), app/.env and fake-platform/.env
+# copied from their .env.example files (WEBHOOK_SECRET and the client id/secret must match).
+run: >-
+  (cd fake-platform && npm install && npm run dev) &
+  (cd app && npm install && npm run db:deploy && npm run dev) &
+  (cd app && npm run worker)
+seed: cd app && npm run seed
+test: >-
+  (cd fake-platform && npm test) &&
+  (cd app && npm test && npm run test:e2e)
+base_url: http://localhost:4000
 endpoints:
-  - TODO
+  - GET /health
+  - POST /v1/campaigns
+  - GET /v1/campaigns/:id
+  - POST /webhooks/platform

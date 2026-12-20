@@ -59,3 +59,26 @@ describe('PlatformTokenClient.refresh', () => {
     expect(JSON.stringify(results)).not.toContain('RT-secret');
   });
 });
+
+describe('PlatformTokenClient.exchangeCode', () => {
+  it('sends the authorization_code grant with client credentials and returns the first pair', async () => {
+    const { c, sent } = client(() =>
+      json(200, { access_token: 'AT1', refresh_token: 'RT1', token_type: 'Bearer', expires_in: 600 }),
+    );
+    const result = await c.exchangeCode('code-123');
+
+    expect(sent).toEqual([{ grant_type: 'authorization_code', code: 'code-123', client_id: 'cid', client_secret: 'csecret' }]);
+    expect(result).toEqual({
+      kind: 'refreshed',
+      tokens: { accessToken: 'AT1', refreshToken: 'RT1', accessTokenExpiresAt: new Date('2026-12-20T10:10:00.000Z') },
+    });
+  });
+
+  it('401 invalid_client is a rejection; 503 is retryable with its own error code', async () => {
+    expect(await client(() => json(401, {})).c.exchangeCode('c')).toEqual({ kind: 'invalid_grant' });
+    expect(await client(() => json(503, {})).c.exchangeCode('c')).toEqual({
+      kind: 'retryable_error',
+      code: 'token_exchange_http_503',
+    });
+  });
+});

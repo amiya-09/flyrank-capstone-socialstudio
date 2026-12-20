@@ -13,7 +13,7 @@ routes/        HTTP only: parse the request, call a service, send the response
 middleware/    HTTP helpers that run before routes (authenticateUser)
 services/      logic: decides what happens
 repositories/  data: the only code that talks to Prisma
-publishers/    the SocialPublisher interface (adapters for each platform come later)
+publishers/    the SocialPublisher interface + InstagramPublisher, XPublisher, PlatformTokenClient
 media/         platform image specs (sizes and format), the single source of truth
 ```
 
@@ -215,6 +215,17 @@ it in `publishing`.
 | `ignored` | the post is in a state a webhook must not change (`failed`) |
 | `duplicate` | this `X-Webhook-Id` was already stored |
 
+## Demo seed (src/seed.ts, src/services/demoSeed.ts)
+
+`npm run seed` finds or creates the user `demo@socialstudio.test`, connects an
+Instagram and an X account for it through the fake platform's
+`authorization_code` grant (`PlatformTokenClient.exchangeCode`), and saves
+the tokens encrypted. It prints `DEMO_USER_ID=<uuid>` for the `X-User-Id`
+header, never a token. Safe to re-run; re-run it after restarting the fake
+platform, which keeps tokens in memory. It reads the worker's settings
+(`DATABASE_URL`, `TOKEN_ENCRYPTION_KEY`, `PLATFORM_BASE_URL`,
+`PLATFORM_CLIENT_ID`, `PLATFORM_CLIENT_SECRET`).
+
 ## Data model (prisma/schema.prisma)
 
 | Table | Key columns |
@@ -251,6 +262,7 @@ npm install                   # also runs `prisma generate`
 npm run db:deploy             # apply migrations to DATABASE_URL
 npm run dev                   # http://localhost:4000/health
 npm run worker                # the publish worker (needs PLATFORM_CLIENT_ID/SECRET)
+npm run seed                  # demo user + connected Instagram/X accounts (needs the fake platform running)
 # Point the fake platform's WEBHOOK_URL at http://localhost:4000/webhooks/platform,
 # with the same WEBHOOK_SECRET, so its delivery webhooks reach the app.
 ```
@@ -298,5 +310,5 @@ npm run test:e2e          # also needs `npm install` in /fake-platform: starts t
 
 ## Scripts
 
-`dev`, `build`, `start`, `worker`, `start:worker`, `typecheck`, `test:e2e`, `test`, `db:generate`, `db:migrate`
+`dev`, `build`, `start`, `worker`, `start:worker`, `seed`, `start:seed`, `typecheck`, `test:e2e`, `test`, `db:generate`, `db:migrate`
 (create a new migration in development), `db:deploy` (apply migrations).
