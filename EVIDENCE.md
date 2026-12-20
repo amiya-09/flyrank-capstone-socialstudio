@@ -184,4 +184,12 @@ its accounts so the README's curl walkthrough works. The walkthrough was run
 end to end against a local Postgres and the fake platform: both posts reached
 `published` through signed webhooks, the repeated request was replayed, and
 the 429 / timeout fault demo published each post exactly once.
+It was then run again on a MacBook (macOS, Docker Desktop) on 20 December:
+`prisma migrate deploy` applied all 4 migrations, `npm run seed` connected
+Instagram and X, `POST /v1/campaigns` returned `201` with two `queued` posts,
+the worker logged `claimed 2, accepted 2, failed 0`, and
+`GET /v1/campaigns/:id` showed both posts `published` with `attempts: 1` and a
+platform post id. On the same machine the fake platform's Docker image built
+(`docker build -t fake-platform fake-platform`) and the container answered
+`curl localhost:4010/__control/faults` with `{"faults":[]}`.
 `capstone.yaml` lists the run, seed and test commands and endpoints.

@@ -63,7 +63,12 @@ their posts would go out on the wrong account. So every value is now tied to its
 user, platform and column, and the tests prove a copied value fails.
 
 The Docker build for the fake platform couldn't run in the cloud sandbox because
-it has no registry access. The AI said so instead of pretending it worked.
+it has no registry access. The AI said so instead of pretending it worked, so I
+checked it myself on my MacBook on 20 December. The image built in about 40
+seconds and the container started on port 4010. My first check,
+`curl localhost:4010/health`, got a 404, which worried me for a second, but the
+fake platform simply has no /health route. `curl localhost:4010/__control/faults`
+answered `{"faults":[]}`, so the container was fine.
 
 ## 20 December: campaigns, the worker, webhooks and the docs
 
@@ -107,6 +112,17 @@ behind it, so a 429 can wait a bit longer than Retry-After asks. Nothing gets
 posted twice and Retry-After is a minimum anyway, so I documented it rather than
 make the worker more complicated this late.
 
+At the end of the day I ran the whole thing on my own MacBook, following the
+README step by step: Postgres in Docker, the fake platform, the API, the four
+migrations, `npm run seed`, one campaign, then the worker. The worker accepted
+both posts on the first try, and when I checked the campaign both were
+`published` with one attempt each. Instagram got "Link in bio." and X got the
+real link, exactly as the caption rules say. One thing tripped me up: my first
+`POST /v1/campaigns` came back 404 "Route not found", even though the API said
+it was listening. Another node process was already holding port 4000, so my
+request went to the wrong server. Once I stopped it, the same request returned
+201. I added a tip about this to the README so nobody else loses time on it.
+
 ## What I'd say about using AI on this
 
 It wrote most of the code, and it was fast. But it was only as good as the rules
@@ -122,5 +138,5 @@ running the thing is what caught it.
 | Date | What AI helped with | Where AI was wrong | What I changed |
 | --- | --- | --- | --- |
 | November | Questioned my design until the holes showed: idempotency keys, Redis, per-user keys, one source of truth. | Not much wrong here, since it was mostly questions, but it was my answers that needed fixing. | Rewrote the design: deterministic keys per post, Postgres instead of Redis for keys, keys unique per user, no publish_jobs table. |
-| 19 Dec | Built the fake platform, app skeleton, image variants, captions, publishers and token encryption (PRs 1 to 8). | Installed TypeScript 7 and a Prisma release candidate. A webhook callback would have lost `this`. Caption trim left "key,…". Docker build couldn't be checked in its sandbox. | Pinned versions. Fixed the callback. Added a test against trailing punctuation. Tied encrypted tokens to their row so they can't be swapped. |
-| 20 Dec | Built the campaign API, publish worker, webhook receiver, README, design doc and seed script (PRs 9 to 12). | First worker let a "dead" worker overwrite the new one. Assumed RETURNING keeps order. Missed the webhook-before-worker race at first. README demo couldn't run. | Added fencing on the attempt number, sorted rows in code, added pending webhooks with an advisory lock and a race test, added `npm run seed` and ran the walkthrough for real. |
+| 19 Dec | Built the fake platform, app skeleton, image variants, captions, publishers and token encryption (PRs 1 to 8). | Installed TypeScript 7 and a Prisma release candidate. A webhook callback would have lost `this`. Caption trim left "key,…". Docker build couldn't be checked in its sandbox. | Pinned versions. Fixed the callback. Added a test against trailing punctuation. Tied encrypted tokens to their row so they can't be swapped. Built and ran the Docker image myself on my Mac. |
+| 20 Dec | Built the campaign API, publish worker, webhook receiver, README, design doc and seed script (PRs 9 to 12). | First worker let a "dead" worker overwrite the new one. Assumed RETURNING keeps order. Missed the webhook-before-worker race at first. README demo couldn't run. | Added fencing on the attempt number, sorted rows in code, added pending webhooks with an advisory lock and a race test, added `npm run seed` and ran the walkthrough for real, in the sandbox and then on my Mac (after freeing port 4000). |
