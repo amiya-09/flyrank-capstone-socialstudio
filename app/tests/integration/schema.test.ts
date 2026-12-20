@@ -13,12 +13,12 @@ interface Column {
 }
 
 describe('migrations', () => {
-  it('create the three tables with the expected columns', async () => {
+  it('create the core tables with the expected columns', async () => {
     const cols = await prisma.$queryRaw<Column[]>`
       SELECT table_name, column_name, is_nullable, column_default
       FROM information_schema.columns
       WHERE table_schema = 'public'
-        AND table_name IN ('users', 'social_posts', 'idempotency_keys')
+        AND table_name IN ('users', 'campaigns', 'social_posts', 'idempotency_keys')
       ORDER BY table_name, ordinal_position`;
     const byTable = (t: string) => cols.filter((c) => c.table_name === t).map((c) => c.column_name);
 
@@ -26,7 +26,10 @@ describe('migrations', () => {
     expect(byTable('social_posts')).toEqual([
       'id', 'user_id', 'platform', 'caption', 'status', 'revision',
       'external_post_id', 'created_at', 'updated_at',
+      // added with campaigns and scheduling
+      'attempts', 'campaign_id', 'last_error', 'lease_expires_at', 'media', 'next_attempt_at', 'scheduled_at',
     ]);
+    expect(byTable('campaigns')).toEqual(['id', 'user_id', 'link', 'scheduled_at', 'created_at']);
     expect(byTable('idempotency_keys')).toEqual([
       'id', 'user_id', 'key', 'request_hash', 'response_status', 'response_body', 'created_at',
     ]);
@@ -37,6 +40,10 @@ describe('migrations', () => {
     expect(col('social_posts', 'external_post_id')?.is_nullable).toBe('YES');
     expect(col('social_posts', 'user_id')?.is_nullable).toBe('NO');
     expect(col('idempotency_keys', 'user_id')?.is_nullable).toBe('NO');
+    expect(col('social_posts', 'attempts')?.column_default).toBe('0');
+    expect(col('social_posts', 'lease_expires_at')?.is_nullable).toBe('YES');
+    expect(col('social_posts', 'next_attempt_at')?.is_nullable).toBe('NO');
+    expect(col('campaigns', 'user_id')?.is_nullable).toBe('NO');
   });
 
   it('limit status to queued, publishing, published, failed', async () => {

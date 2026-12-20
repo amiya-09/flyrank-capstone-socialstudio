@@ -1,14 +1,15 @@
 # app (main service)
 
-The main service of the Multi-Platform Social Campaign Publisher. This is the
-scaffold: config, logging, error handling, the database schema, the data layer
-and the `SocialPublisher` interface. Campaign endpoints, the worker and the
-platform adapters come in later phases.
+The main service of the Multi-Platform Social Campaign Publisher. It has
+config, logging, error handling, the database schema and data layer, image
+variants, captions, the platform publishers, encrypted OAuth tokens, and the
+campaign API. The publish worker and the delivery webhook come in later phases.
 
 ## Layers
 
 ```
 routes/        HTTP only: parse the request, call a service, send the response
+middleware/    HTTP helpers that run before routes (authenticateUser)
 services/      logic: decides what happens
 repositories/  data: the only code that talks to Prisma
 publishers/    the SocialPublisher interface (adapters for each platform come later)
@@ -87,12 +88,57 @@ Retrying, waiting and token refresh are the worker's job.
 - Logs contain post id, platform, outcome and code only: never the token,
   caption or image.
 
+## Campaign API (src/services/campaignService.ts)
+
+`POST /v1/campaigns` turns one blog post into a campaign: one `queued`
+social_post per platform, each with its composed caption and resized JPEG.
+
+```json
+{
+  "captions": {
+    "shared": { "hook": "Five ways to ship faster", "link": "https://blog.example.com/ship-faster", "hashtags": ["dev"] },
+    "platforms": { "instagram": { "body": "A longer story for Instagram." } }
+  },
+  "image_base64": "<plain base64 JPEG/PNG/WebP, up to 10 MB>",
+  "platforms": ["instagram", "x"],
+  "scheduled_at": "2026-12-24T09:00:00Z"
+}
+```
+
+`platforms` defaults to both; `scheduled_at` (ISO 8601 with a time zone)
+defaults to now. Each post's `next_attempt_at` starts at `scheduled_at`.
+
+**Who is calling (placeholder).** Every `/v1` route needs an `X-User-Id`
+header naming an existing user, else `401 unauthenticated`. Real login is out
+of scope; this only gives each request a user so isolation can be tested.
+
+**Idempotency (client -> our API).** The `Idempotency-Key` header is required
+(1-255 visible ASCII characters). The key, a sha256 of the canonical request
+body (keys sorted, so key order does not matter), and the 201 response are
+saved **in the same transaction** as the campaign and its posts: all of it or
+none of it, so a crash cannot leave a half-made campaign or a stuck key.
+
+| Situation | Result |
+| --- | --- |
+| New key | `201`, campaign created |
+| Same key, same body | `201` with the original body and `Idempotent-Replayed: true`. Nothing new saved |
+| Same key, different body | `422 idempotency_key_reuse` |
+| Many requests with the same key at once | The unique `(user_id, key)` index lets one commit; the rest wait on it, roll back, and get the replay |
+| Same key from a different user | A separate campaign (keys are per user) |
+| Request fails validation (400/413/422) | Nothing stored, so it can be fixed and resent with the same key |
+
+`GET /v1/campaigns/:id` returns the campaign and each post's `status`,
+`attempts`, `next_attempt_at`, `external_post_id` and `last_error`. Another
+user's campaign, a missing one and a malformed id all return `404 not_found`.
+Image bytes are never returned.
+
 ## Data model (prisma/schema.prisma)
 
 | Table | Key columns |
 | --- | --- |
 | `users` | `id`, `email` (unique) |
-| `social_posts` | `user_id`, `platform` (instagram, x), `caption`, `status` (queued, publishing, published, failed; default queued), `revision` (default 1), `external_post_id` (null until the platform accepts; unique per platform) |
+| `campaigns` | `user_id`, `link`, `scheduled_at` |
+| `social_posts` | `user_id`, `campaign_id`, `platform` (instagram, x), `caption`, `media` (the resized JPEG), `status` (queued, publishing, published, failed; default queued), `revision` (default 1), `external_post_id` (null until the platform accepts; unique per platform), `scheduled_at`, `next_attempt_at`, `attempts`, `lease_expires_at`, `last_error`. Index on (`status`, `next_attempt_at`) for the worker |
 | `idempotency_keys` | `user_id`, `key`, `request_hash`, `response_status`, `response_body`; **unique (`user_id`, `key`)** |
 | `social_accounts` | `user_id`, `platform`, `access_token_encrypted`, `refresh_token_encrypted`, `access_token_expires_at`; **unique (`user_id`, `platform`)** |
 
@@ -139,6 +185,8 @@ npm run dev                   # http://localhost:4000/health
 | Method | Path | Response |
 | --- | --- | --- |
 | GET | `/health` | `200 {"status":"ok","database":"up"}`, or `503 {"status":"degraded","database":"down"}` |
+| POST | `/v1/campaigns` | `201` campaign with its posts. Needs `X-User-Id` and `Idempotency-Key`. Errors: 400 `invalid_request` / `missing_idempotency_key` / `invalid_idempotency_key` / `invalid_image` / `invalid_caption_input`, 401 `unauthenticated`, 413 `image_too_large` / `payload_too_large`, 422 `idempotency_key_reuse` / `caption_too_long` |
+| GET | `/v1/campaigns/:id` | `200` campaign with each post's status. Needs `X-User-Id`. 404 `not_found` for other users' campaigns |
 
 Errors always use `{ "error": { "code": "...", "message": "..." } }`.
 
