@@ -57,21 +57,54 @@ asserts tokens, encrypted columns and the key are redacted from logs
 
 ## 5. idempotent publishing: same post+platform twice, or retried after a timeout, yields exactly one post
 
-Status: not done
+Status: done
 
-Proof:
+Proof: two layers.
+- Client -> our API: `POST /v1/campaigns` needs an `Idempotency-Key`; the key,
+  a hash of the canonical body and the response are saved in the same
+  transaction as the campaign (`app/src/repositories/campaignRepository.ts`).
+  `app/tests/integration/campaignsApi.test.ts` shows a repeat is replayed with
+  no new rows, a different body gets 422, and 10 concurrent requests with one
+  key create exactly one campaign.
+- Worker -> platform: every attempt for a post sends
+  `Idempotency-Key: {social_posts.id}:{revision}`
+  (`app/src/services/publishWorker.ts`). In
+  `app/tests/integration/publishWorker.test.ts` a timeout after the platform
+  created the post is retried with the same key and the platform's post count
+  stays at 1. `app/tests/e2e/publishFlow.e2e.test.ts` does the same against
+  the real fake platform with a `timeout` fault at `after_create`: the retry
+  comes back `Idempotent-Replayed` with the original post id
+  (`cd app && npm test && npm run test:e2e`).
 
 ## 6. rate limits respected: on 429 the worker honors Retry-After and backs off
 
-Status: not done
+Status: done
 
-Proof:
+Proof: on `rate_limited` the worker sets the post's `next_attempt_at` to
+now + Retry-After, does not count it as a failed attempt, and pauses the whole
+platform until then: other posts for it in the batch are not sent and new ones
+are not claimed (`app/src/services/publishWorker.ts`). Other errors back off
+exponentially with jitter (`backoffDelayMs`). Tests: `publishWorker.test.ts`
+(429 with Retry-After 30 s: nothing for X is claimed at 29 s, published at
+30 s; exponential waits 1.5 s / 3 s / 6 s then `failed`),
+`publishWorkerBackoff.test.ts`, and the e2e test with a real `rate_limit`
+fault (`cd app && npm test && npm run test:e2e`).
 
 ## 7. scheduling is durable: a crash mid-batch resumes without double-posting
 
-Status: not done
+Status: done
 
-Proof:
+Proof: the database is the source of truth. The worker claims posts with one
+atomic `UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)` that sets
+`publishing`, `attempts + 1` and a lease
+(`app/src/repositories/publishJobRepository.ts`). A post left in `publishing`
+with no `external_post_id` after its lease expired is claimed again and sent
+with the same key. Every later write checks the claimed attempt number, so a
+stale worker cannot overwrite a newer one. In `publishWorker.test.ts` a worker
+dies on the 3rd of 5 posts after the platform created it; a second worker
+claims nothing before the lease ends, then finishes the 3 unfinished posts:
+5 posts, 5 platform posts, the 3rd replayed. Four workers claiming 20 posts at
+once never get the same post (`cd app && npm run test:integration`).
 
 ## 8. delivery webhooks are signature-verified; forged ones get 400
 
