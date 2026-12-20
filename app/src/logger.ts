@@ -31,6 +31,8 @@ export function createLogger(
         '*.refreshTokenEncrypted',
         'TOKEN_ENCRYPTION_KEY',
         '*.TOKEN_ENCRYPTION_KEY',
+        'WEBHOOK_SECRET',
+        '*.WEBHOOK_SECRET',
       ],
       censor: '[REDACTED]',
     },

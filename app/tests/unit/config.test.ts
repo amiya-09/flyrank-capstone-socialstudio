@@ -1,4 +1,4 @@
-import { loadConfig, loadWorkerConfig } from '../../src/config';
+import { loadConfig, loadServerConfig, loadWorkerConfig } from '../../src/config';
 
 const URL = 'postgresql://user:s3cret-pw@localhost:5432/db';
 const KEY = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY='; // 32 bytes, test-only
@@ -76,5 +76,31 @@ describe('loadWorkerConfig', () => {
     expect(() => loadWorkerConfig({ ...WORKER, WORKER_LEASE_MS: '10000', PUBLISH_TIMEOUT_MS: '10000' })).toThrow(
       /WORKER_LEASE_MS/,
     );
+  });
+});
+
+describe('loadServerConfig', () => {
+  const SECRET = 'test-webhook-secret-not-real';
+
+  it('requires WEBHOOK_SECRET and defaults the tolerance to 300 s', () => {
+    expect(loadServerConfig({ ...BASE, WEBHOOK_SECRET: SECRET })).toMatchObject({
+      WEBHOOK_SECRET: SECRET,
+      WEBHOOK_TOLERANCE_SECONDS: 300,
+    });
+    expect(() => loadServerConfig(BASE)).toThrow(/WEBHOOK_SECRET/);
+  });
+
+  it('rejects a short secret without echoing it', () => {
+    try {
+      loadServerConfig({ ...BASE, WEBHOOK_SECRET: 'tooshort' });
+      throw new Error('should have thrown');
+    } catch (err) {
+      expect((err as Error).message).toMatch(/WEBHOOK_SECRET/);
+      expect((err as Error).message).not.toContain('tooshort');
+    }
+  });
+
+  it('does not require WEBHOOK_SECRET for the base config (the worker does not need it)', () => {
+    expect(() => loadConfig(BASE)).not.toThrow();
   });
 });

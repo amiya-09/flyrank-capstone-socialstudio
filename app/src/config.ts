@@ -40,6 +40,29 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 }
 
 /**
+ * Extra settings only the API server needs: the delivery webhook secret.
+ * The worker never sees webhooks, so it does not need the secret.
+ */
+const ServerEnvSchema = z.object({
+  /** Shared with the platform; signs its delivery webhooks. Must match the fake platform's WEBHOOK_SECRET. */
+  WEBHOOK_SECRET: z.string().min(16, 'must be at least 16 characters'),
+  /** How old (or how far in the future) a webhook timestamp may be before it counts as a replay. */
+  WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().min(1).max(3600).default(300),
+});
+
+export type ServerConfig = Config & z.infer<typeof ServerEnvSchema>;
+
+export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const base = loadConfig(env);
+  const result = ServerEnvSchema.safeParse(env);
+  if (!result.success) {
+    const problems = result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
+    throw new Error(`Invalid environment configuration: ${problems}`);
+  }
+  return { ...base, ...result.data };
+}
+
+/**
  * Extra settings only the worker process needs. Kept separate so the API
  * server does not need platform client credentials to start.
  */

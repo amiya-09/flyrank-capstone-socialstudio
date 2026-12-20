@@ -85,8 +85,9 @@ model SocialPost {
   createdAt      DateTime   @default(now()) @map("created_at")
   updatedAt      DateTime   @updatedAt @map("updated_at")
 
-  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  campaign Campaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  campaign      Campaign?      @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  webhookEvents WebhookEvent[]
 
   @@unique([platform, externalPostId])
   @@index([userId, status])
@@ -134,4 +135,30 @@ model SocialAccount {
   /// One connected account per user per platform.
   @@unique([userId, platform])
   @@map("social_accounts")
+}
+
+/// Every signature-verified delivery webhook from the platform, one row per
+/// X-Webhook-Id (the same on every retry of one delivery), so a repeat is
+/// spotted and ignored. Not user-owned: it belongs to the platform, carries
+/// only the platform's post id, and no user-facing API reads it. It points at
+/// our post once matched. Rows are written only after the signature checks out.
+model WebhookEvent {
+  id             String    @id @default(uuid()) @db.Uuid
+  /// The platform's X-Webhook-Id.
+  webhookId      String    @unique @map("webhook_id")
+  event          String
+  /// The platform's post id from the body: the only thing the webhook says.
+  externalPostId String    @map("external_post_id")
+  /// Our post, once found. Null while waiting for the worker to save the
+  /// platform post id (the webhook can arrive before the publish call returns).
+  socialPostId   String?   @map("social_post_id") @db.Uuid
+  /// When this event was applied to its post. Null = still waiting.
+  appliedAt      DateTime? @map("applied_at")
+  receivedAt     DateTime  @default(now()) @map("received_at")
+
+  socialPost SocialPost? @relation(fields: [socialPostId], references: [id], onDelete: SetNull)
+
+  /// "Is a verified webhook waiting for this platform post id?"
+  @@index([externalPostId])
+  @@map("webhook_events")
 }
