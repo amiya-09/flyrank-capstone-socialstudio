@@ -29,7 +29,13 @@ async function freePort(): Promise<number> {
   });
 }
 
-export async function startFakePlatform(): Promise<FakePlatform> {
+export interface StartOptions {
+  /** Where the platform sends delivery webhooks. Omit to turn them off. */
+  webhookUrl?: string;
+  webhookSecret?: string;
+}
+
+export async function startFakePlatform(options: StartOptions = {}): Promise<FakePlatform> {
   const tsx = resolve(FAKE_PLATFORM_DIR, 'node_modules/.bin/tsx');
   if (!existsSync(tsx)) {
     throw new Error('The e2e tests start /fake-platform. Run `npm install` in /fake-platform first.');
@@ -43,7 +49,9 @@ export async function startFakePlatform(): Promise<FakePlatform> {
       CLIENT_ID,
       CLIENT_SECRET,
       TOKEN_TTL_SECONDS: '3600',
-      WEBHOOK_URL: '', // delivery webhooks are a later phase
+      WEBHOOK_URL: options.webhookUrl ?? '', // empty = webhooks off
+      WEBHOOK_SECRET: options.webhookSecret ?? '',
+      WEBHOOK_RETRY_BASE_MS: '100',
     },
     stdio: 'ignore',
   });

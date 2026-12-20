@@ -1,5 +1,6 @@
 import type { PrismaClient } from '../db/prisma';
 import type { Platform } from '../generated/prisma/client';
+import { applyPendingWebhooks, lockExternalPostId } from './webhookEventRepository';
 
 /** A post the worker has claimed, with everything it needs to publish it. */
 export interface ClaimedPost {
@@ -43,8 +44,12 @@ export interface PublishJobRepository {
    * status = publishing, attempts + 1, and a new lease.
    */
   claimDue(options: ClaimOptions): Promise<ClaimedPost[]>;
-  /** The platform accepted it. Stays "publishing" until the verified webhook. */
-  markAccepted(post: ClaimedPost, externalPostId: string): Promise<boolean>;
+  /**
+   * The platform accepted it. Stays "publishing" until the verified webhook,
+   * unless that webhook already arrived (it can beat the HTTP answer): then
+   * the waiting webhook is applied in the same transaction and it is published.
+   */
+  markAccepted(post: ClaimedPost, externalPostId: string, now?: Date): Promise<boolean>;
   /** Back to queued, to try again at `nextAttemptAt`. */
   reschedule(
     post: ClaimedPost,
@@ -107,12 +112,20 @@ export function createPublishJobRepository(prisma: PrismaClient): PublishJobRepo
       }));
     },
 
-    async markAccepted(post, externalPostId) {
-      const { count } = await prisma.socialPost.updateMany({
-        where: { id: post.id, status: 'publishing', attempts: post.attempt },
-        data: { externalPostId, leaseExpiresAt: null, lastError: null },
+    async markAccepted(post, externalPostId, now = new Date()) {
+      return prisma.$transaction(async (tx) => {
+        // Same lock as the webhook receiver, so a webhook that arrives at this
+        // exact moment is either seen here or sees our write. Never neither.
+        await lockExternalPostId(tx, externalPostId);
+        const { count } = await tx.socialPost.updateMany({
+          where: { id: post.id, status: 'publishing', attempts: post.attempt },
+          data: { externalPostId, leaseExpiresAt: null, lastError: null },
+        });
+        if (count !== 1) return false;
+        // The platform's verified webhook may have arrived before its HTTP answer did.
+        await applyPendingWebhooks(tx, post.id, externalPostId, now);
+        return true;
       });
-      return count === 1;
     },
 
     async reschedule(post, nextAttemptAt, lastError, options = {}) {

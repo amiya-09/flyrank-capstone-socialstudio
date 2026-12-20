@@ -3,8 +3,8 @@
 The main service of the Multi-Platform Social Campaign Publisher. It has
 config, logging, error handling, the database schema and data layer, image
 variants, captions, the platform publishers, encrypted OAuth tokens, the
-campaign API and the publish worker. The delivery webhook (which marks posts
-`published`) comes in a later phase.
+campaign API, the publish worker and the signed delivery webhook receiver
+(the only thing that marks posts `published`).
 
 ## Layers
 
@@ -176,6 +176,45 @@ queued --claim--> publishing --accepted--> publishing + external_post_id   (publ
   exits. Anything cut off is picked up after its lease.
 - Logs: post id, platform, attempt, outcome. Never tokens, captions or images.
 
+## Delivery webhooks (src/services/webhookService.ts, src/routes/webhooks.ts)
+
+`POST /webhooks/platform` is how the platform tells us a post is live. It is
+the **only** way a post becomes `published`: a successful publish call leaves
+it in `publishing`.
+
+- **No user login**: the caller is the platform, and the HMAC signature is its
+  credential. The route keeps the raw request bytes (`express.raw`), because
+  the signature covers exactly what was sent.
+- **Signature** (`src/lib/webhookSignature.ts`, our own copy: no code shared
+  with the fake platform): `X-Webhook-Signature: v1=<hex HMAC-SHA256(WEBHOOK_SECRET, "<X-Webhook-Timestamp>.<raw body>")>`,
+  compared in constant time. The timestamp is part of the signed text and must
+  be within `WEBHOOK_TOLERANCE_SECONDS` (300) of now, either way.
+- **Checked first**: missing header, bad or stale timestamp, wrong signature,
+  or an edited body -> `400 invalid_signature`, before the body is even
+  parsed. Nothing is stored or changed. One generic code for all of them (the
+  real reason goes to our log, never the signature or secret).
+- Then the body must be `{ "event": "post.published", "post_id": "..." }` and
+  `X-Webhook-Id` must be present, else `400 invalid_webhook`.
+- **Stored once** in `webhook_events`, unique on `X-Webhook-Id` (the same on
+  every retry of a delivery). A repeat answers `200 {"outcome":"duplicate"}`
+  and changes nothing, so the platform stops retrying.
+- **Applied** with a conditional update: only a post still `publishing` can
+  become `published`. A `failed` post is never moved.
+- **Webhook before the worker's write**: the platform can send the webhook
+  before its HTTP answer reaches the worker, so no post has that platform id
+  yet. The event is kept as `pending` (200). When the worker saves the id
+  (`publishJobRepository.markAccepted`) it applies any waiting event in the
+  same transaction. Both sides take a Postgres advisory lock on the platform
+  post id, so if they run at the same instant one always sees the other.
+
+| Outcome (200) | Meaning |
+| --- | --- |
+| `published` | the post moved `publishing` -> `published` |
+| `already_published` | a second, different delivery for a published post |
+| `pending` | no post has this platform id yet; the worker applies it |
+| `ignored` | the post is in a state a webhook must not change (`failed`) |
+| `duplicate` | this `X-Webhook-Id` was already stored |
+
 ## Data model (prisma/schema.prisma)
 
 | Table | Key columns |
@@ -185,6 +224,7 @@ queued --claim--> publishing --accepted--> publishing + external_post_id   (publ
 | `social_posts` | `user_id`, `campaign_id`, `platform` (instagram, x), `caption`, `media` (the resized JPEG), `status` (queued, publishing, published, failed; default queued), `revision` (default 1), `external_post_id` (null until the platform accepts; unique per platform), `scheduled_at`, `next_attempt_at`, `attempts`, `lease_expires_at`, `last_error`. Index on (`status`, `next_attempt_at`) for the worker |
 | `idempotency_keys` | `user_id`, `key`, `request_hash`, `response_status`, `response_body`; **unique (`user_id`, `key`)** |
 | `social_accounts` | `user_id`, `platform`, `access_token_encrypted`, `refresh_token_encrypted`, `access_token_expires_at`; **unique (`user_id`, `platform`)** |
+| `webhook_events` | `webhook_id` (**unique**, the platform's `X-Webhook-Id`), `event`, `external_post_id` (indexed), `social_post_id` (null until matched), `applied_at` (null = waiting), `received_at`. Written only after the signature checks out. Not user-owned: no user-facing API reads it |
 
 ## OAuth tokens at rest (src/crypto/tokenCipher.ts)
 
@@ -206,11 +246,13 @@ Platform access and refresh tokens are never stored in plain text.
 
 ```bash
 docker compose up -d          # Postgres 16 on :5432, creates socialstudio and socialstudio_test
-cp .env.example .env          # then set TOKEN_ENCRYPTION_KEY to the output of: openssl rand -base64 32
+cp .env.example .env          # then set TOKEN_ENCRYPTION_KEY (openssl rand -base64 32) and WEBHOOK_SECRET (openssl rand -hex 32)
 npm install                   # also runs `prisma generate`
 npm run db:deploy             # apply migrations to DATABASE_URL
 npm run dev                   # http://localhost:4000/health
 npm run worker                # the publish worker (needs PLATFORM_CLIENT_ID/SECRET)
+# Point the fake platform's WEBHOOK_URL at http://localhost:4000/webhooks/platform,
+# with the same WEBHOOK_SECRET, so its delivery webhooks reach the app.
 ```
 
 ## Environment variables
@@ -223,6 +265,8 @@ npm run worker                # the publish worker (needs PLATFORM_CLIENT_ID/SEC
 | `PLATFORM_BASE_URL` | `http://localhost:4010` | Our fake platform. Never a real social account |
 | `PUBLISH_TIMEOUT_MS` | `10000` | Per publish call, 100 to 120000 |
 | `TOKEN_ENCRYPTION_KEY` | (required) | 32 random bytes, base64 (`openssl rand -base64 32`). Locks OAuth tokens at rest. Never commit it |
+| `WEBHOOK_SECRET` | (server: required) | At least 16 characters (`openssl rand -hex 32`). Must equal the fake platform's `WEBHOOK_SECRET`. Never commit or log it |
+| `WEBHOOK_TOLERANCE_SECONDS` | `300` | Server only. Older (or further in the future) webhook timestamps are rejected as replays |
 | `PLATFORM_CLIENT_ID`, `PLATFORM_CLIENT_SECRET` | (worker: required) | OAuth client credentials for token refresh. Same values as the fake platform's `CLIENT_ID`/`CLIENT_SECRET` |
 | `WORKER_POLL_INTERVAL_MS` | `1000` | Worker only |
 | `WORKER_BATCH_SIZE` | `10` | Worker only |
@@ -238,6 +282,7 @@ npm run worker                # the publish worker (needs PLATFORM_CLIENT_ID/SEC
 | GET | `/health` | `200 {"status":"ok","database":"up"}`, or `503 {"status":"degraded","database":"down"}` |
 | POST | `/v1/campaigns` | `201` campaign with its posts. Needs `X-User-Id` and `Idempotency-Key`. Errors: 400 `invalid_request` / `missing_idempotency_key` / `invalid_idempotency_key` / `invalid_image` / `invalid_caption_input`, 401 `unauthenticated`, 413 `image_too_large` / `payload_too_large`, 422 `idempotency_key_reuse` / `caption_too_long` |
 | GET | `/v1/campaigns/:id` | `200` campaign with each post's status. Needs `X-User-Id`. 404 `not_found` for other users' campaigns |
+| POST | `/webhooks/platform` | Platform delivery webhook. No `X-User-Id`; needs `X-Webhook-Id`, `X-Webhook-Timestamp`, `X-Webhook-Signature`. `200 {"received":true,"outcome":"..."}`. Errors: 400 `invalid_signature` / `invalid_webhook` |
 
 Errors always use `{ "error": { "code": "...", "message": "..." } }`.
 

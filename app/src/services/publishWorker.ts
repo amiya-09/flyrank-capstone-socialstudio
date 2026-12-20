@@ -223,7 +223,7 @@ export class PublishWorker {
     const now = this.now();
     switch (result.kind) {
       case 'accepted': {
-        const ok = await this.deps.jobs.markAccepted(post, result.externalPostId);
+        const ok = await this.deps.jobs.markAccepted(post, result.externalPostId, now);
         this.log(post, ok ? 'accepted' : 'skipped', { externalPostId: result.externalPostId, replayed: result.replayed });
         return ok ? 'accepted' : 'skipped';
       }

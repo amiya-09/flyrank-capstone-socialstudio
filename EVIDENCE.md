@@ -108,15 +108,38 @@ once never get the same post (`cd app && npm run test:integration`).
 
 ## 8. delivery webhooks are signature-verified; forged ones get 400
 
-Status: not done
+Status: done
 
-Proof:
+Proof: `POST /webhooks/platform` checks
+`X-Webhook-Signature: v1=<HMAC-SHA256(WEBHOOK_SECRET, "<timestamp>.<raw body>")>`
+over the raw bytes, in constant time, with a 300 s timestamp window, before
+the body is parsed (`app/src/lib/webhookSignature.ts`,
+`app/src/services/webhookService.ts`). Any failure is
+`400 invalid_signature` and nothing is stored or changed. In
+`webhookFlow.e2e.test.ts` the real fake platform's control API forges all
+five kinds (`bad_signature`, `wrong_secret`, `stale_timestamp`,
+`missing_signature`, `tampered_body`): each gets 400 from our app and the
+post stays `publishing`. Also `webhookSignature.test.ts` (unit) and
+`webhooks.test.ts` (integration) (`cd app && npm test && npm run test:e2e`).
 
 ## 9. status changes only after a verified webhook, stored in a SocialPostEntry-shaped record
 
-Status: not done
+Status: done
 
-Proof:
+Proof: the worker never sets `published`; after a successful publish call the
+post stays `publishing` with its `external_post_id`. Only a verified webhook
+moves the `social_posts` row (our SocialPostEntry-shaped record: user,
+campaign, platform, caption, status, external post id, attempts, last error)
+from `publishing` to `published`, with a conditional update that never moves
+a `failed` post. Each verified webhook is stored once in `webhook_events`
+(unique `X-Webhook-Id`), so a retried delivery is a no-op. A webhook that
+arrives before the worker saved the platform post id waits as `pending` and is
+applied in the worker's own transaction, under a shared advisory lock
+(`app/src/repositories/webhookEventRepository.ts`). Tests: `webhooks.test.ts`
+("without any webhook, accepting does NOT publish", duplicate delivery,
+early webhook, webhook and worker at the same instant x20) and
+`webhookFlow.e2e.test.ts` (campaign -> worker -> real signed webhooks -> both
+posts `published`, visible through `GET /v1/campaigns/:id`).
 
 ## 10. automated tests cover image dimensions, duplicate-publish prevention, forged-webhook rejection, rate-limit behavior
 

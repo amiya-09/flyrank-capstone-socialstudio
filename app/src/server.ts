@@ -1,15 +1,15 @@
 import { existsSync } from 'node:fs';
 import { createApp } from './app';
-import { loadConfig, type Config } from './config';
+import { loadServerConfig, type ServerConfig } from './config';
 import { createPrismaClient } from './db/prisma';
 import { createLogger } from './logger';
 
 // Local development reads .env if it exists. In Docker, env vars come from the runtime.
 if (existsSync('.env')) process.loadEnvFile('.env');
 
-let config: Config;
+let config: ServerConfig;
 try {
-  config = loadConfig();
+  config = loadServerConfig();
 } catch (err) {
   createLogger().fatal((err as Error).message);
   process.exit(1);
@@ -17,7 +17,11 @@ try {
 
 const logger = createLogger(config.LOG_LEVEL);
 const prisma = createPrismaClient(config.DATABASE_URL);
-const app = createApp({ prisma, logger });
+const app = createApp({
+  prisma,
+  logger,
+  webhooks: { secret: config.WEBHOOK_SECRET, toleranceSeconds: config.WEBHOOK_TOLERANCE_SECONDS },
+});
 const server = app.listen(config.PORT, () => {
   logger.info({ port: config.PORT }, 'app listening');
 });
