@@ -30,6 +30,7 @@ model User {
   email     String   @unique
   createdAt DateTime @default(now()) @map("created_at")
 
+  campaigns       Campaign[]
   socialPosts     SocialPost[]
   idempotencyKeys IdempotencyKey[]
   socialAccounts  SocialAccount[]
@@ -37,24 +38,61 @@ model User {
   @@map("users")
 }
 
+/// One blog post turned into a campaign: one social_post per platform.
+model Campaign {
+  id          String   @id @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  /// The published blog post's URL.
+  link        String
+  /// When the posts should go out. Copied to each post's scheduled_at.
+  scheduledAt DateTime @map("scheduled_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  socialPosts SocialPost[]
+
+  @@index([userId])
+  @@map("campaigns")
+}
+
 model SocialPost {
-  id       String     @id @default(uuid()) @db.Uuid
-  userId   String     @map("user_id") @db.Uuid
-  platform Platform
-  caption  String
-  status   PostStatus @default(queued)
+  id             String     @id @default(uuid()) @db.Uuid
+  userId         String     @map("user_id") @db.Uuid
+  /// Null only for posts made outside a campaign (tests, older rows).
+  campaignId     String?    @map("campaign_id") @db.Uuid
+  platform       Platform
+  caption        String
+  status         PostStatus @default(queued)
   /// Bumped when the post content changes. The worker -> platform
   /// idempotency key is "{id}:{revision}", the same on every retry.
-  revision Int        @default(1)
+  revision       Int        @default(1)
   /// The platform's post id. Null until the platform accepts the publish.
-  externalPostId String?  @map("external_post_id")
-  createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
+  externalPostId String?    @map("external_post_id")
+  /// The platform-sized JPEG (Instagram 1080x1080, X 1600x900).
+  media          Bytes?
+  /// When the user wants it published.
+  scheduledAt    DateTime   @default(now()) @map("scheduled_at")
+  /// Earliest time the worker may try (again). Starts at scheduled_at, moves
+  /// forward on a 429 (Retry-After) or a retryable error (backoff).
+  nextAttemptAt  DateTime   @default(now()) @map("next_attempt_at")
+  /// How many publish attempts have been started.
+  attempts       Int        @default(0)
+  /// Set when a worker claims the post. If it passes while the post is still
+  /// "publishing" with no external_post_id, the worker died: retry it.
+  leaseExpiresAt DateTime?  @map("lease_expires_at")
+  /// The last error code and message, for the user and for debugging.
+  lastError      String?    @map("last_error")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  campaign Campaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
 
   @@unique([platform, externalPostId])
   @@index([userId, status])
+  @@index([campaignId])
+  /// The worker's "what is due?" query.
+  @@index([status, nextAttemptAt])
   @@map("social_posts")
 }
 
