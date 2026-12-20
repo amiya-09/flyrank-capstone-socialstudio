@@ -143,12 +143,45 @@ posts `published`, visible through `GET /v1/campaigns/:id`).
 
 ## 10. automated tests cover image dimensions, duplicate-publish prevention, forged-webhook rejection, rate-limit behavior
 
-Status: not done
+Status: done
 
-Proof:
+Proof: all four are covered by automated tests that pass (294 tests in total:
+app unit 134, app integration 68, app e2e 10, fake-platform 82).
+- Image dimensions: `app/tests/unit/imageVariants.test.ts` opens the real
+  output and asserts 1080x1080 (Instagram) and 1600x900 (X), JPEG, for
+  landscape, portrait, tiny and WebP inputs.
+- Duplicate-publish prevention: `app/tests/integration/campaignsApi.test.ts`
+  (same key replays, different body 422, 10 concurrent requests -> one
+  campaign); `app/tests/integration/publishWorker.test.ts` (timeout after
+  create retried with the same key, crash mid-batch, two workers never claim
+  the same post); `app/tests/e2e/publishFlow.e2e.test.ts` (real fake platform,
+  `timeout` fault at `after_create`, retry comes back `Idempotent-Replayed`).
+- Forged-webhook rejection: `app/tests/unit/webhookSignature.test.ts`,
+  `app/tests/integration/webhooks.test.ts`, and
+  `app/tests/e2e/webhookFlow.e2e.test.ts`, where the fake platform forges all
+  five kinds (`bad_signature`, `wrong_secret`, `stale_timestamp`,
+  `missing_signature`, `tampered_body`) and each gets 400 with no change.
+- Rate-limit behavior: `app/tests/integration/publishWorker.test.ts` (waits
+  exactly Retry-After, attempt not counted, platform paused),
+  `app/tests/unit/retryAfter.test.ts`, `app/tests/unit/publishWorkerBackoff.test.ts`
+  and the e2e test with a real `rate_limit` fault.
+
+Run: `cd app && npm test && npm run test:e2e` and `cd fake-platform && npm test`.
 
 ## 11. README + architecture diagram + setup instructions
 
-Status: not done
+Status: done
 
-Proof:
+Proof: `README.md` has what the project does, an architecture diagram and a
+post-lifecycle diagram (Mermaid, rendered by GitHub), a table linking each
+reliability problem to its proof here, step-by-step run and seed
+instructions, the test commands and the limitations. `docs/design.md` covers
+the problem, the data model (ER diagram), the API surface, the layers and the
+non-goal. `npm run seed` (`app/src/seed.ts`, logic in
+`app/src/services/demoSeed.ts`, tested in
+`app/tests/integration/demoSeed.test.ts`) creates the demo user and connects
+its accounts so the README's curl walkthrough works. The walkthrough was run
+end to end against a local Postgres and the fake platform: both posts reached
+`published` through signed webhooks, the repeated request was replayed, and
+the 429 / timeout fault demo published each post exactly once.
+`capstone.yaml` lists the run, seed and test commands and endpoints.

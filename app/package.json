@@ -13,6 +13,8 @@
     "start": "node dist/server.js",
     "worker": "tsx watch src/worker.ts",
     "start:worker": "node dist/worker.js",
+    "seed": "tsx src/seed.ts",
+    "start:seed": "node dist/seed.js",
     "test": "npm run test:unit && npm run test:integration",
     "typecheck": "tsc --noEmit",
     "db:generate": "prisma generate",

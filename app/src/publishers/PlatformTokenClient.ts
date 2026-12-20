@@ -30,9 +30,10 @@ const TokenResponseSchema = z.object({
 });
 
 /**
- * Swaps a refresh token for a new access + refresh token pair at
- * POST /oauth/token. The platform rotates refresh tokens: the old one stops
- * working the moment this succeeds, so the caller must save the new pair.
+ * Gets access + refresh token pairs from POST /oauth/token: by rotating a
+ * refresh token (the worker) or by exchanging an authorization code (the demo
+ * seed). The platform rotates refresh tokens: the old one stops working the
+ * moment a refresh succeeds, so the caller must save the new pair.
  *
  * Never logs or returns token values in errors.
  */
@@ -47,7 +48,21 @@ export class PlatformTokenClient {
     this.now = options.now ?? (() => new Date());
   }
 
-  async refresh(refreshToken: string): Promise<RefreshResult> {
+  /** Rotate a refresh token. The caller must save the new pair. */
+  refresh(refreshToken: string): Promise<RefreshResult> {
+    return this.requestTokens({ grant_type: 'refresh_token', refresh_token: refreshToken }, 'token_refresh');
+  }
+
+  /**
+   * Swap an authorization code for the first token pair of a newly connected
+   * account (grant_type=authorization_code). Used by the demo seed script;
+   * the fake platform accepts any non-empty code.
+   */
+  exchangeCode(code: string): Promise<RefreshResult> {
+    return this.requestTokens({ grant_type: 'authorization_code', code }, 'token_exchange');
+  }
+
+  private async requestTokens(grant: Record<string, string>, codePrefix: string): Promise<RefreshResult> {
     let response: Response;
     let text: string;
     try {
@@ -55,8 +70,7 @@ export class PlatformTokenClient {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
-          grant_type: 'refresh_token',
-          refresh_token: refreshToken,
+          ...grant,
           client_id: this.options.clientId,
           client_secret: this.options.clientSecret,
         }),
@@ -64,12 +78,12 @@ export class PlatformTokenClient {
       });
       text = await response.text();
     } catch {
-      return { kind: 'retryable_error', code: 'token_refresh_network_error' };
+      return { kind: 'retryable_error', code: `${codePrefix}_network_error` };
     }
 
     if (response.status === 200) {
       const parsed = TokenResponseSchema.safeParse(safeJson(text));
-      if (!parsed.success) return { kind: 'retryable_error', code: 'token_refresh_invalid_response' };
+      if (!parsed.success) return { kind: 'retryable_error', code: `${codePrefix}_invalid_response` };
       return {
         kind: 'refreshed',
         tokens: {
@@ -80,7 +94,7 @@ export class PlatformTokenClient {
       };
     }
     if (response.status >= 500 || response.status === 429 || response.status === 408) {
-      return { kind: 'retryable_error', code: `token_refresh_http_${response.status}` };
+      return { kind: 'retryable_error', code: `${codePrefix}_http_${response.status}` };
     }
     // 400 invalid_grant, 401 invalid_client: retrying the same thing cannot help.
     return { kind: 'invalid_grant' };
