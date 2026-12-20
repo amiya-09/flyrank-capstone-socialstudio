@@ -111,8 +111,15 @@ and pick a `CLIENT_ID` / `CLIENT_SECRET`; copy the same two values into
 ```bash
 cd fake-platform
 npm install
-npm run dev
+npm run dev          # check: curl localhost:4010/__control/faults  ->  {"faults":[]}
 ```
+
+The fake platform has no `/health` route, so `curl localhost:4010/health` is a
+`404`; use `/__control/faults` to check it is up. It can also run from its
+Docker image (`docker build -t fake-platform fake-platform`, then
+`docker run --rm -p 4010:4010 --env-file fake-platform/.env fake-platform`). Inside
+the container `localhost` is the container itself, so for the full demo set
+`WEBHOOK_URL=http://host.docker.internal:4000/webhooks/platform`.
 
 **4. Terminal 2: the API server** (port 4000):
 
@@ -196,6 +203,13 @@ curl -s -X POST localhost:4010/__control/webhooks/forge -H 'Content-Type: applic
   -d '{"post_id":"post_anything","mode":"tampered_body"}'
 # "receiver":{"statusCode":400}
 ```
+
+**Troubleshooting: `404 Route not found: POST /v1/campaigns`.** Another
+program is already using port 4000, so your request reached it instead of the
+API. Find it with `lsof -nP -iTCP:4000 -sTCP:LISTEN` and stop it, or move the
+API to a free port: set `PORT` in `app/.env` and the same port in
+`WEBHOOK_URL` in `fake-platform/.env`, then restart both. The same check works
+for port 4010.
 
 Endpoint reference: [`app/README.md`](app/README.md#endpoints) and
 [`fake-platform/README.md`](fake-platform/README.md#endpoints).
